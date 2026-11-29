@@ -1,0 +1,96 @@
+# Hatch, name, feed, play and rest. The power cycle checks the saved pet and game score.
+usb on
+# A shot reads the last drawn frame; before the first frame it would be black.
+wait 2s
+expect scene 0 .* stage Egg name Pip mood Unhatched
+shot 01-egg.png
+shake 12
+expect scene 1 .* stage Chick name Pip
+press b
+expect scene 1 .* stage Chick name Peep
+shot 02-name.png
+press a
+wait 1s
+expect scene 2 .* stage Chick name Peep mood Happy
+shot 03-chick.png
+
+clock +330m
+# Give life a frame to catch up to the new clock before checking /state.
+wait 1s
+expect mood Hungry! food 21 fun 15 energy 42
+shot 04-hungry.png
+press b
+press a
+expect food 51 fun 15
+shot 05-fed.png
+
+press b
+press b
+press a
+expect scene 3 menu 0 choice 0
+press b
+expect scene 3 menu 0 choice 1
+press b
+expect scene 3 menu 0 choice 0
+press a
+expect scene 4
+wait 3s
+tilt 0.6
+wait 1s
+tilt -0.6
+wait 1s
+tilt 0
+wait 1s
+expect scene 5
+shot 06-corn-catch.png
+wait 49s
+expect scene 6 .* fun 40 .* best 2
+shot 07-result.png
+
+press a
+press b
+press b
+press b
+press a
+wait 3s
+expect scene 2 .* mood Zzz\.\.\. .* asleep 1
+shot 08-asleep.png
+clock +2h
+wait 2s
+expect energy 90 asleep 1
+power
+power
+wait 2s
+expect scene 2 .* stage Chick name Peep .* energy 90 asleep 1 .* best 2
+press a
+expect asleep 0
+clock +1d
+wait 3s
+expect scene 2 .* stage Hen name Peep
+shot 09-hen.png
+state
+
+# New egg, then a full reset from the egg (asked once more), still wiped after a power cycle.
+press b
+press b
+press b
+press b
+press a
+expect scene 8
+press b
+press b
+press b
+hold a 3500ms
+expect scene 0 .* stage Egg name Pip .* best 0
+hold b
+press b
+press b
+press b
+hold a 3500ms
+expect scene 10
+press a
+expect scene 0 .* stage Egg name Pip .* stars 0 best 0
+power
+power
+wait 2s
+expect scene 0 .* stage Egg .* stars 0 best 0

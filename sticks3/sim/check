@@ -1,0 +1,64 @@
+#!/bin/bash
+# Replay a stick's simulator checks, headless and from a new egg. With no stick named, check starter.
+# sim/check <stick> replays its pet's check.sim (family/extensions/<pet>/ or extensions/<pet>/); screenshots go to
+# sim/out/<stick>/. On a stick with extensions the pet's scripts run on the plain pet (they expect its own menus), and
+# then the stick as set up starts, survives a power cycle and answers /state. sim/stick-check replays the extensions'
+# own check.sim on the stick they were written for (sticks/starter-demo.json).
+# STICK_LANGUAGE=es replays it in another language. In any language but English the simulator's text audit is on
+# (SIM_TEXT_AUDIT=1, core/engine/fonts.h): text past its box or a letter its font lacks fails the check.
+# A pet can run more checks with its executable test/run. See extensions/README.md for its environment.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+stick="${1:-${STICK:-starter}}"
+[[ $stick =~ ^[a-z0-9-]+$ ]] || { echo "usage: $0 [stick]: '$stick' isn't a stick name" >&2; exit 2; }
+file="family/sticks/$stick.json"
+[ -f "$file" ] || file="sticks/$stick.json"
+[ -f "$file" ] || { echo "usage: $0 [stick]: no family/sticks/$stick.json or sticks/$stick.json" >&2; exit 2; }
+pet=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["pet"])' "$file")
+language="${STICK_LANGUAGE:-$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["language"])' "$file")}"
+[[ $language =~ ^[a-z]{2,3}(-[a-z]{2})?$ ]] || { echo "sim/check: '$language' isn't a language code" >&2; exit 1; }
+[[ $pet =~ ^[a-z][a-z0-9-]*$ ]] || { echo "sim/check: '$pet' isn't a pet name" >&2; exit 1; }
+setup="$stick"
+if python3 -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1]))["extensions"])' "$file"; then
+  mkdir -p .pio && setup="$PWD/.pio/$stick.plain.json"  # .pio/sticks/<stick>.plain/ cannot alias a named stick
+  python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); s["extensions"] = []; json.dump(s, open(sys.argv[2], "w"))' \
+    "$file" "$setup"
+fi
+dir="family/extensions/$pet"
+[ -d "$dir" ] || dir="extensions/$pet"
+script="$dir/check.sim" out="$stick"
+[ -f "$script" ] || { echo "sim/check: no $script" >&2; exit 2; }
+stick_out="sim/out/$stick-stick"
+if [ "${STICKPETS_CHECK:-}" = 1 ]; then
+  stick_out="sim/out/$stick.stick"  # each concurrent stick has its own screenshots and rule tests
+fi
+if [ -n "${STICK_LANGUAGE:-}" ]; then
+  out="$out.$STICK_LANGUAGE" stick_out="$stick_out.$STICK_LANGUAGE"
+fi
+audit() {  # $1: the run's screenshot folder
+  [ -s "$1/text-audit.txt" ] || return 0
+  echo "sim/check: in '$language', text runs past its box or lacks a letter (SIM_TEXT_AUDIT):" >&2
+  sed 's/^/  /' "$1/text-audit.txt" >&2
+  exit 1
+}
+if [ "$language" != en ]; then export SIM_TEXT_AUDIT=1; fi
+export SIM_OUT="sim/out/$out" STICK="$setup"
+rm -rf "$SIM_OUT"
+saves=$(mktemp -d "${TMPDIR:-/tmp}/sticks3-check.XXXXXX")
+trap 'rm -rf "$saves"' EXIT
+play() {  # always a new egg, never a pet someone plays
+  SIM_SAVE=$(mktemp -d "$saves/save.XXXXXX") sim/run "$1"
+}
+play "$script"
+audit "$SIM_OUT"
+if [ -x "$dir/test/run" ]; then
+  echo "sim/check ($stick): $dir/test/run"
+  SIM_SAVE=$(mktemp -d "$saves/hook.XXXXXX") "$dir/test/run"
+  audit "$SIM_OUT"
+fi
+if [ "$setup" != "$stick" ]; then  # the stick as set up, with its extensions
+  rm -f "$stick_out/text-audit.txt"
+  SIM_SAVE=$(mktemp -d "$saves/save.XXXXXX") SIM_OUT="$stick_out" STICK="$stick" \
+    sim/run -e 'usb on; wait 2s; shot start.png; power; power; wait 2s; expect firmware'
+  audit "$stick_out"
+fi

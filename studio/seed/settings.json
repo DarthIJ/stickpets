@@ -1,0 +1,11 @@
+{
+  "onboarding": false,
+  "extensions": {
+    "enable": ["parallel"],
+    "disable": [
+      "activity", "browser", "claude-code", "context", "debug", "dream", "fast", "goal", "info", "instance",
+      "keep-warm", "mcp", "page-agent", "pause", "projects", "reel", "review", "self", "setup", "share", "side-chat",
+      "splash", "status", "status-line", "system", "tasks", "ui", "update", "voice-live"
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "pet": "starter",
+  "extensions": ["second-game", "fact-book", "dress-up", "bedtime"],
+  "language": "en"
+}

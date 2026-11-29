@@ -1,0 +1,6 @@
+{
+  "name": "football",
+  "version": "0.1.0",
+  "kinds": ["pet"],
+  "records": ["best"]
+}

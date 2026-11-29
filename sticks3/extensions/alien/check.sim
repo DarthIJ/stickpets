@@ -1,0 +1,105 @@
+# Hatch a pilot, take care of the ship and crew, play both games, and grow up.
+usb on
+wait 2s
+expect scene 0 .* stage Hatch pod .* mood Unhatched
+shot egg.png
+shake 12
+press b
+expect scene 1 .* stage Cadet name Pip
+press a
+wait 1s
+expect scene 2 .* stage Cadet name Pip .* fuel 75 snacks 80 fun 70 stamps 0
+shot home.png
+
+# Refuel, Feed, then Explore.
+press b
+press a
+expect fuel 100 snacks 80
+press b
+press b
+press a
+expect fuel 100 snacks 100
+press b
+press b
+press b
+press a
+expect scene 3 .* fuel 80 snacks 100 fun 92 stamps 1
+press a
+
+# Fly sideways to collect fuel cells and bring the score home.
+press b
+press b
+press b
+press b
+press a
+expect scene 4
+press a
+expect scene 5 .* game 1 score 0
+wait 3s
+tilt 0.6
+wait 1s
+tilt -0.6
+wait 1s
+tilt 0
+wait 1.3s
+expect scene 6 .* game 1
+shot game1.png
+wait 41s
+expect scene 7 .* fun 100 .* bestDrift [1-9][0-9]* .* game 1 score [1-9]
+press a
+
+# Match a note, then let the remaining turns finish.
+press b
+press b
+press b
+press b
+press a
+press b
+press a
+expect scene 5 .* game 2
+wait 3.6s
+expect scene 6 .* game 2 .* voice on
+hum right
+wait 330ms
+shot game2.png
+wait 400ms
+hum off
+wait 35s
+expect scene 7 .* stars [1-9][0-9]* .* bestSignal 1 game 2 score 1 voice off
+press a
+
+clock +1d
+wait 1s
+expect scene 2 .* stage Pilot name Pip mood Low on fuel!
+clock +1d
+wait 1s
+expect scene 2 .* stage Junk Pilot name Pip .* fuel 0 snacks 0 fun 0 stamps 1 form 3
+
+# Restore supplies and finish the stamp route. The adult form, stamps and scores survive a restart.
+press b
+press a
+press b
+press b
+press a
+press b
+press b
+press b
+press a
+expect scene 3 .* fuel 35 snacks 55 fun 22 stamps 2
+press a
+press b
+press b
+press b
+press a
+expect scene 3 .* fuel 15 snacks 55 fun 44 stamps 3
+press a
+press b
+press a
+wait 3s
+expect scene 2 .* stage Junk Pilot name Pip mood Ready to fly! fuel 70 snacks 55 fun 44
+shot adult.png
+power
+power
+wait 2s
+expect scene 2 .* stage Junk Pilot name Pip .* stamps 3 form 3 stars [1-9][0-9]* bestDrift [1-9][0-9]* bestSignal 1
+state

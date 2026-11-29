@@ -1,0 +1,47 @@
+# Hatch and pick Pebble just before the evening gets sleepy.
+clock 19:25
+usb on
+wait 2s
+shake 12
+press b
+press a
+expect scene 2 .* name Pebble .* asleep 0
+expect bedtime nightSleep 0 drowsy 0
+
+clock 19:31
+wait 1s
+expect asleep 0
+expect bedtime nightSleep 0 drowsy 1
+
+clock 20:01
+wait 1s
+expect asleep 1
+expect bedtime nightSleep 1 drowsy 0
+shot night.png
+
+# Let the regular engine save run, then prove the flag loads before the clock can sync and replay the night.
+wait 121s
+power
+power
+wait 500ms
+expect scene 2 .* name Pebble .* asleep 1
+expect bedtime nightSleep 1 drowsy 0
+wait 2s
+
+# A wakes it, but the next life minute puts it back to sleep.
+press a
+expect asleep 0
+clock +1m
+wait 1s
+expect asleep 1
+expect bedtime nightSleep 1 drowsy 0
+
+clock 2026-11-21 06:59
+wait 1s
+expect asleep 1
+expect bedtime nightSleep 1 drowsy 0
+clock +90s
+wait 1s
+expect scene 2 .* name Pebble .* asleep 0
+expect bedtime nightSleep 0 drowsy 1
+shot morning.png

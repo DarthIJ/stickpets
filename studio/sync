@@ -1,0 +1,38 @@
+#!/bin/bash
+# Merge this repo's main into a Studio and run its normal Update checks. REF chooses another ref.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+[ -n "${STUDIO_HOST:-}" ] || { echo 'sync: set STUDIO_HOST to local or an SSH destination' >&2; exit 2; }
+at_host() {
+  if [ "$STUDIO_HOST" = local ]; then bash -c "$1"; else ssh -- "$STUDIO_HOST" "$1"; fi
+}
+ref=${REF:-main}
+commit=$(git -C "$here/.." rev-parse --verify "$ref^{commit}") # only this goes to the host shell
+
+echo "$ref ${commit:0:7} → the Studio on $STUDIO_HOST (merged and checked; this takes a while)"
+# The commit as the only branch, dad, of a bundle made in a scratch repository (nothing is added to this one); the
+# Studio's Update takes this bundle only from ~/bunny/dad.bundle, which no web request can write.
+tmp=$(mktemp -d) && trap 'rm -rf "$tmp"' EXIT
+git init -q --bare "$tmp/r" && git -C "$tmp/r" fetch -q "$here/.." "$commit:refs/heads/dad"
+git -C "$tmp/r" bundle create -q "$tmp/dad.bundle" refs/heads/dad
+at_host "docker exec -i bunny-studio bash -c '
+  set -e
+  act() { curl -s --fail-with-body -X POST localhost:4747/api/extensions/studio/actions/\$1 -H origin:http://127.0.0.1:4747 \
+    -H content-type:application/json -d \"{\\\"args\\\":\$2}\"; }
+  busy() { echo \"{\\\"result\\\":{\\\"phase\\\":\\\"busy\\\"}}\"; exit; }
+  exec 9>~/bunny/sync.lock && flock -n 9 || busy   # one sync at a time, from staging to its result
+  ! act updateStatus null | grep -q \"\\\"phase\\\":\\\"running\\\"\" || busy
+  new=\$(mktemp ~/bunny/dad.XXXXXX) && cat >\$new && git -C ~/esp32 bundle verify -q \$new >/dev/null
+  mv \$new ~/bunny/dad.bundle
+  act update \"{\\\"dad\\\":true}\" >/dev/null
+  while act updateStatus null | grep -q \"\\\"phase\\\":\\\"running\\\"\"; do sleep 10; done
+  act updateStatus null
+'" <"$tmp/dad.bundle" | COMMIT=$commit node -e '
+  const { result: r } = JSON.parse(require("fs").readFileSync(0, "utf8"))
+  if (r.phase === "busy") { console.log("the Studio is running an update already: try again when it is done"); process.exit(1) }
+  if (r.releaseCommit !== process.env.COMMIT) { console.log(`not ours: the Studio last ran ${r.release}`); process.exit(1) }
+  if (r.phase === "green") console.log(r.before === r.after ? `green: the game already has ${r.release}` : `green: the game ${r.before} → ${r.after}`)
+  else console.log(`red: the game stays at ${r.before ?? "?"}\n${(r.failures ?? []).map((f) => `  ${f}`).join("\n")}${r.log ? `\n${r.log.split("\n").slice(-15).join("\n")}` : ""}`)
+  if (r.studio === "newer") console.log("The Studio itself changed too: studio/deploy")
+  process.exit(r.phase === "green" ? 0 : 1)
+'

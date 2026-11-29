@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Look for personal details and secrets in the files git tracks (or in a folder).
+
+  tools/leak-check                     generic patterns: MAC addresses, private IP addresses, keys and tokens
+  tools/leak-check --words FILE        also each line of FILE: a word or regular expression, matched without case
+  tools/leak-check --root DIR          check DIR's files instead of this checkout's tracked files
+
+A family keeps its own list of words (names, addresses, song titles) outside the public repository and passes it in
+before sending anything upstream. Exits 1 when something is found, naming the file, line and pattern.
+"""
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+GENERIC = {
+    # With separators (7c:e8:…) or as the stick sends it, 12 hex digits in a row. Only the simulator's made-up
+    # addresses pass (FIXTURE_MACS).
+    "MAC address": r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}(?![0-9A-Fa-f])"
+    r"|(?<![0-9A-Za-z])[0-9A-Fa-f]{12}(?![0-9A-Za-z])",
+    "private IP address": r"\b(?:192\.168|10(?:\.\d{1,3}){1}|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b",
+    "private key": r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    "API key or token": r"\b(?:sk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,}"
+    r"|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|xox[abpr]-[A-Za-z0-9-]{10,})",
+    "home folder path": r"/(?:Users|home)/(?!node\b|runner\b|user\b|me\b|you\b)[a-z][a-z0-9_.-]+/",
+}
+FIXTURE_MACS = {"020000000001", "020000000002", "020000000003"}
+# Firmware images and flash dumps can hold a stick's saved Wi-Fi password and saves: never in the repository.
+DUMP_SUFFIXES = {".bin", ".elf", ".img", ".dump", ".hex"}
+SKIP_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".woff", ".woff2"}
+
+
+def files(root):
+    """(path, the name it is shown by) of every file to check."""
+    if root:
+        return [(p, p.relative_to(root)) for p in sorted(root.rglob("*")) if p.is_file() and ".git" not in p.parts]
+    top = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                              check=True).stdout.strip())
+    listed = subprocess.run(["git", "ls-files", "-z"], cwd=top, capture_output=True, check=True).stdout
+    return [(top / name, name) for name in listed.decode().split("\0") if name and (top / name).is_file()]
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="leak-check", description=__doc__.split("\n")[0])
+    parser.add_argument("--words", type=Path, help="a file with one word or regular expression per line (# comments)")
+    parser.add_argument("--root", type=Path, help="check this folder's files instead of git's tracked files")
+    args = parser.parse_args()
+    patterns = [(label, re.compile(rx)) for label, rx in GENERIC.items()]
+    if args.words:
+        for line in args.words.read_text(encoding="utf-8").splitlines():
+            word = line.strip()
+            if word and not word.startswith("#"):
+                patterns.append(("word from --words", re.compile(word, re.IGNORECASE)))
+    words_file = args.words.resolve() if args.words else None
+    found = 0
+    checked = 0
+    for path, shown in files(args.root):
+        if path.resolve() == words_file:
+            continue
+        # A name can tell as much as a line: checked first, and when it does, the whole name is left out of every
+        # line printed for this file (the output can be a public log).
+        name = original = str(shown)
+        for label, pattern in patterns:
+            for hit in pattern.finditer(original):
+                if label == "MAC address" and re.sub(r"[:-]", "", hit.group(0)).lower() in FIXTURE_MACS:
+                    continue
+                if name == original:
+                    name = f"<a file whose name has a {label}>"
+                found += 1
+                print(f"{name}: its name has a {label}")
+                break
+        if path.suffix.lower() in DUMP_SUFFIXES:
+            found += 1
+            print(f"{name}: a firmware image or flash dump")
+            continue
+        if path.suffix.lower() in SKIP_SUFFIXES:
+            continue
+        checked += 1
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for number, line in enumerate(text.splitlines(), 1):
+            for label, pattern in patterns:
+                for hit in pattern.finditer(line):
+                    if label == "MAC address" and re.sub(r"[:-]", "", hit.group(0)).lower() in FIXTURE_MACS:
+                        continue
+                    # Only where and what kind: the match itself may be a key, and this output can be a public log.
+                    found += 1
+                    print(f"{name}:{number}: {label}")
+                    break
+    words = f" and {sum(1 for p in patterns if p[0] == 'word from --words')} words" if args.words else ""
+    sys.stdout.flush()  # the findings before the summary, also through a pipe
+    print(f"leak-check: {found} findings in {checked} files (generic patterns{words})", file=sys.stderr)
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

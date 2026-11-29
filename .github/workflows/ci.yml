@@ -1,0 +1,47 @@
+# Every pull request and every push to main: the leak check, then every stick in the simulator (in English, Spanish
+# and Italian, with the text audit) and its firmware build, with the extension safety lint strict.
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  leak-check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/leak-check
+
+  stickpets-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Simulator and toolchain packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libsdl2-dev python3-venv
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: platformio-${{ runner.os }}-${{ hashFiles('sticks3/platformio.ini') }}
+      - name: PlatformIO
+        run: |
+          python3 -m venv ~/pio
+          ~/pio/bin/pip install --quiet platformio
+          echo "$HOME/pio/bin" >>"$GITHUB_PATH"
+      # The firmware builds need an update password; this one is thrown away with the build. Wi-Fi comes from the
+      # stick's own storage (WIFI_FROM_NVS), as in the Studio.
+      - name: stickpets check --strict
+        env:
+          WIFI_FROM_NVS: "1"
+          OTA_PASSWORD: ci-only
+        run: sticks3/stickpets check --strict -j 2
+      - name: Logs of a failed check
+        if: failure()
+        run: tail -n 60 sticks3/.pio/check/*.log sticks3/.pio/check/*/*.log || true

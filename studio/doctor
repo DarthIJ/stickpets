@@ -1,0 +1,113 @@
+#!/bin/bash
+# Builds the Studio image and tries it in this computer's Docker, on a fresh volume: the Studio's server answers, its
+# page shows Friends, Chat and Play with no failed extension, Bun-Bun answers a message through the model connection,
+# and the pet's simulator and stick builds work from the toolchains in the image. Run it before bumping
+# studio/ULTIMATE_PIN. Supply STUDIO_MODELS, STUDIO_DEFAULT_MODEL and STUDIO_FAST_MODEL to check a real chat;
+# otherwise it checks that a grown-up can connect an account. The page check uses Chrome and playwright-core
+# from a local Ultimate checkout (set ULTIMATE to its path). Nothing is sent to a stick.
+#
+#   studio/doctor          build, check, and leave it running at http://localhost:4900 (stop: studio/doctor stop)
+#   studio/doctor stop     remove the container, its volume and the image
+#   ULTIMATE_PIN=<sha> studio/doctor    try another upstream commit
+#   DOCTOR_NAME=x DOCTOR_PORT=4910 studio/doctor    a second one beside it
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+name=${DOCTOR_NAME:-stickpets-doctor} image=stickpets-studio:${DOCTOR_NAME:-doctor} port=${DOCTOR_PORT:-4900}
+ULTIMATE=${ULTIMATE:-$HOME/ultimate}
+label=stickpets.doctor=$name  # only what carries it is the doctor's to remove
+
+# Whether the doctor's container, volume or image exists, and refuse one that is not the doctor's (no label).
+ours() {
+  local kind=$1 id=$2 labels=.Config.Labels out
+  [ "$kind" = volume ] && labels=.Labels
+  if ! out=$(docker "$kind" inspect -f "{{index $labels \"stickpets.doctor\"}}" "$id" 2>&1); then
+    # Docker's own "not found" for exactly this object; anything else (no connection, say) is an error.
+    grep -qxF -e "Error response from daemon: No such $kind: $id" -e "Error response from daemon: get $id: no such volume" \
+      <<<"$out" && return 1
+    echo "doctor: could not inspect $kind $id: $out" >&2; exit 1
+  fi
+  [ "$out" = "$name" ] || { echo "doctor: $kind $id exists and is not the doctor's; pick another DOCTOR_NAME" >&2; exit 1; }
+}
+[[ $(docker context inspect -f '{{.Endpoints.docker.Host}}') == unix://* && ${DOCKER_HOST:-unix://} == unix://* ]] || {
+  echo "doctor: Docker is not this computer's" >&2; exit 1;
+}
+docker info >/dev/null 2>&1 || { echo "doctor: Docker is not running" >&2; exit 1; }
+# Check all three before changing anything.
+has_container=0 has_volume=0 has_image=0
+ours container "$name" && has_container=1
+ours volume "$name-home" && has_volume=1
+ours image "$image" && has_image=1
+stop() {
+  [ $has_container = 0 ] || docker rm -f "$name" >/dev/null
+  [ $has_volume = 0 ] || docker volume rm "$name-home" >/dev/null
+  has_container=0 has_volume=0
+}
+if [ "${1:-}" = stop ]; then
+  stop
+  [ $has_image = 0 ] || docker rmi "$image" >/dev/null
+  echo "doctor: removed"; exit 0
+fi
+
+pin=${ULTIMATE_PIN:-$(cat "$here/ULTIMATE_PIN")}
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+"$here/context" "$build"
+
+echo "doctor: building Ultimate ${pin:0:8} with the pet at $(git -C "$here/.." rev-parse --short HEAD)"
+docker build -q --label "$label" --build-arg ULTIMATE_PIN="$pin" -t "$image" "$build" >/dev/null
+
+# Only the model settings used here, with any real key hidden from the output.
+provider=${STUDIO_PROVIDER:-proxy}
+(umask 077
+ printf 'STUDIO_MODELS=%s\nSTUDIO_PROVIDER=%s\nSTUDIO_DEFAULT_MODEL=%s\nSTUDIO_FAST_MODEL=%s\n' \
+  "${STUDIO_MODELS:-}" "$provider" "${STUDIO_DEFAULT_MODEL:-}" "${STUDIO_FAST_MODEL:-}"
+) >"$build/studio.env"
+
+stop
+docker volume create --label "$label" "$name-home" >/dev/null
+docker run -d --name "$name" --label "$label" --init --env-file "$build/studio.env" \
+  -e STUDIO_PET=starter -e STUDIO_PORT="$port" \
+  -e STUDIO_ORIGINS="http://localhost:$port http://127.0.0.1:$port http://studio.lan:$port" \
+  -p 127.0.0.1:$port:4800 -p 127.0.0.1:$((port + 1)):4801 -p 127.0.0.1:$((port + 2)):4802 -v "$name-home:/home/node" "$image" >/dev/null
+
+# The Studio's log tail, for a failure: with the stick's token (hex), should it be in there, as [token].
+fail() {
+  echo "doctor: $*" >&2
+  local token
+  token=$(docker exec "$name" cat /home/node/.studio/secrets/STICK_TOKEN 2>/dev/null) || token=""
+  [[ $token =~ ^[0-9a-f]+$ ]] || token=""
+  docker logs --tail 30 "$name" 2>&1 | { if [[ -n $token ]]; then sed "s/$token/[token]/g"; else cat; fi; } >&2
+  exit 1
+}
+for _ in $(seq 120); do curl -sf --max-time 5 -o /dev/null "http://127.0.0.1:$port/" && break; sleep 2; done
+curl -sf --max-time 5 -o /dev/null "http://127.0.0.1:$port/" || fail "the Studio never answered on port $port"
+echo "doctor: the Studio answers at http://localhost:$port"
+# Every enabled extension's server side loaded: the studio extension answers, and names any that failed.
+health=$(docker exec "$name" curl -sf --max-time 10 -X POST localhost:4747/api/extensions/studio/actions/health \
+  -H origin:http://127.0.0.1:4747 -H content-type:application/json -d '{"args":null}') \
+  || fail "the studio extension's server does not answer"
+node -e '
+  const { broken } = JSON.parse(process.argv[1]).result
+  for (const e of broken) console.error(`doctor: extension ${e.name} failed: ${e.error.split("\n")[0]}`)
+  process.exit(broken.length ? 1 : 0)
+' "$health" || fail "an extension's server side failed"
+# An extension whose opening threw is only logged by the core.
+log=$(docker logs "$name" 2>&1) || fail "could not read the Studio's log"
+if grep 'Extension onOpen:' <<<"$log"; then fail "an extension failed to open"; fi
+echo "doctor: every extension's server side loaded and opened"
+
+# The page as a child sees it, and one message to Bun-Bun.
+node "$here/doctor-page.mjs" "http://localhost:$port/" "$ULTIMATE" "${STUDIO_MODELS:+$provider}" || fail "the Studio's page is not right"
+# As an iPad on the home network sees it: plain HTTP at a name that is not this computer (studio.lan, mapped here).
+node "$here/doctor-page.mjs" --lan "http://studio.lan:$port/" "$ULTIMATE" || fail "the Studio's page is not right over the home network"
+
+# The pet's first builds, from the toolchains in the image (only its few libraries are downloaded): the simulator's
+# check, then the stick's firmware.
+start=$(date +%s)
+docker exec "$name" bash -c 'cd /tmp && rm -rf pet && git clone -q ~/esp32 pet && cd pet/sticks3 && ./stickpets check starter' 2>&1 \
+  | tail -1 || fail "the pet did not build"
+echo "doctor: the pet's first builds took $(( $(date +%s) - start )) s"
+# The stick link: try the legacy token and MAC registration, then run both simulators through updates and a rollback.
+DOCTOR_NAME=$name node "$here/link-check" "$port" || fail "the stick link is not right"
+DOCTOR_NAME=$name "$here/pretend-stick" "$port" || fail "the pretend stick did not update"
+echo "doctor: passed. Open http://localhost:$port; stop it with studio/doctor stop"

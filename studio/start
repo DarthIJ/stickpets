@@ -1,0 +1,110 @@
+#!/bin/bash
+# Seed the family's volume, apply deploy settings, then start Ultimate and the LAN ports.
+set -euo pipefail
+cd ~
+
+if [ ! -d esp32/.git ]; then
+  git clone -q /opt/studio/esp32.bundle esp32
+  git -C esp32 checkout -q -B main
+  git -C esp32 remote remove origin
+fi
+git config --global user.name "Bunny Studio"
+git config --global user.email "studio@bunny.local"
+
+# Seed missing family files only. The Studio and its agents are built into the image.
+mkdir -p .ultimate/agents .pi/agent bunny
+for file in settings.json house-rules.md; do
+  [ -e ".ultimate/$file" ] || cp "/opt/studio/seed/$file" ".ultimate/$file"
+done
+for old in extensions/studio extensions/agent; do
+  [ ! -e ".ultimate/$old" ] || echo "start: ~/.ultimate/$old replaces the built-in Studio; an old copy? (studio/migrate)" >&2
+done
+node -e '
+  const fs = require("fs"), file = ".ultimate/stickpets.json"
+  const exists = fs.existsSync(file)
+  const settings = exists ? JSON.parse(fs.readFileSync(file, "utf8")) : {}
+  const { STUDIO_LANGUAGE: language, STUDIO_PET: pet } = process.env
+  const defaults = { language: ["es", "it"].includes(language) ? language : "en", pet: pet || "starter" }
+  const missing = Object.entries(defaults).filter(([key]) => !Object.hasOwn(settings, key))
+  if (missing.some(([key, value]) => key === "pet" && !/^[a-z0-9][a-z0-9_-]*$/.test(value))) {
+    console.error("start: STUDIO_PET must be a pet id")
+    process.exit(1)
+  }
+  if (missing.length) {
+    fs.writeFileSync(file + ".new", JSON.stringify({ ...settings, ...Object.fromEntries(missing) }, null, 2) + "\n")
+    fs.renameSync(file + ".new", file)
+  }
+'
+unset STUDIO_LANGUAGE STUDIO_PET
+rm -f bunny/sim.pid # a simulator of an earlier container's life: its process group number means nothing now
+# Her project's own .ultimate/ (its landing check) and skills (.agents/skills: update-stickpets, make-extension) apply:
+# it is trusted, unless the family decided otherwise.
+node -e '
+  const fs = require("fs"), file = process.env.HOME + "/.ultimate/trust.json"
+  const trust = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {}
+  const game = process.env.HOME + "/esp32"
+  if (!(game in trust)) fs.writeFileSync(file, JSON.stringify({ ...trust, [game]: true }))
+'
+umask 077
+# Optional deploy overlays. A migrated or family-edited agent file always wins.
+for agent in ultimate coordinator; do
+  key=STUDIO_AGENT_${agent}_BASE64
+  file=.ultimate/agents/$agent.md
+  if [ -n "${!key:-}" ] && [ ! -e "$file" ] && [ ! -L "$file" ]; then
+    printf %s "${!key}" | base64 -d >"$file"
+  fi
+  unset "$key"
+done
+# With no supplied provider, leave Pi as it is; a grown-up can connect an account in the Studio.
+if [ -n "${STUDIO_MODELS:-}${STUDIO_MODELS_BASE64:-}" ]; then node -e '
+  const fs = require("fs")
+  const { STUDIO_PROVIDER: provider = "proxy", STUDIO_DEFAULT_MODEL: model, STUDIO_FAST_MODEL: fastModel } = process.env
+  if (!model || !fastModel) { console.error("start: STUDIO_MODELS needs STUDIO_DEFAULT_MODEL and STUDIO_FAST_MODEL"); process.exit(1) }
+  const read = (file) => {
+    if (!fs.existsSync(file)) return {}
+    try { return JSON.parse(fs.readFileSync(file, "utf8")) }
+    catch { console.error(`start: ${file} is not valid JSON`); process.exit(1) }
+  }
+  const write = (file, data) => fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n")
+  const models = read(".pi/agent/models.json")
+  const source = process.env.STUDIO_MODELS || Buffer.from(process.env.STUDIO_MODELS_BASE64, "base64").toString("utf8")
+  let entry
+  try { entry = JSON.parse(source) }
+  catch { console.error("start: STUDIO_MODELS is not valid JSON"); process.exit(1) }
+  write(".pi/agent/models.json", { ...models, providers: { ...models.providers, [provider]: entry } })
+  const pi = read(".pi/agent/settings.json")
+  write(".pi/agent/settings.json", { ...pi, defaultProvider: provider, defaultModel: model, defaultThinkingLevel: "medium" })
+  const settings = read(".ultimate/settings.json")
+  const normal = { model: `${provider}/${model}`, thinking: "medium" }, fast = { model: `${provider}/${fastModel}` }
+  if (!settings.modelFamilies) {
+    settings.modelFamilies = { families: { default: normal, design: { model: normal.model }, review: normal, fast, tiny: { ...fast, thinking: "low" } } }
+    settings.summaryModel ??= `${fast.model}:low`
+    write(".ultimate/settings.json", settings)
+  }
+'; fi
+mkdir -p .studio/secrets
+# The stick's OTA password, which its builds bake in (ultimate-secret, wifi_secrets.py): the one given, else one made
+# on the first start. Its link token (STICK_TOKEN) is made by pairing (extensions/studio/stick.ts).
+if [ -n "${STUDIO_OTA_PASSWORD_BASE64:-}" ]; then printf %s "$STUDIO_OTA_PASSWORD_BASE64" | base64 -d >.studio/secrets/OTA_PASSWORD
+elif [ ! -s .studio/secrets/OTA_PASSWORD ]; then head -c 18 /dev/urandom | base64 >.studio/secrets/OTA_PASSWORD; fi
+umask 022
+chmod 600 .studio/secrets/OTA_PASSWORD # also when an earlier start made it
+[ ! -f .pi/agent/models.json ] || chmod 600 .pi/agent/models.json
+# The keys are in their files now; nothing started from here (agents, builds, the game) gets them in its environment.
+# Her web search key, when deploy has one and her secret store has none yet (web_search reads it there; one she stored
+# herself is hers).
+[ -z "${STUDIO_PARALLEL_BASE64:-}" ] || PARALLEL=$(printf %s "$STUDIO_PARALLEL_BASE64" | base64 -d) node -e '
+  const fs = require("fs"), file = process.env.HOME + "/.ultimate/secrets.json"
+  const store = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { secrets: {} }
+  if (store.secrets.PARALLEL_API_KEY) process.exit(0)
+  store.secrets.PARALLEL_API_KEY = { value: process.env.PARALLEL, updatedAt: new Date().toISOString() }
+  fs.writeFileSync(file + ".new", JSON.stringify(store, null, 2), { mode: 0o600 })
+  fs.renameSync(file + ".new", file)
+'
+unset STUDIO_MODELS STUDIO_MODELS_BASE64 STUDIO_PROVIDER STUDIO_DEFAULT_MODEL STUDIO_FAST_MODEL STUDIO_OTA_PASSWORD_BASE64 STUDIO_PARALLEL_BASE64
+
+# Ultimate and the game's simulator listen on loopback only; the LAN reaches them through these ports. (The door her
+# stick calls, 4802, is the studio extension's own: extensions/studio/door.ts.)
+socat TCP-LISTEN:4800,fork,reuseaddr TCP:127.0.0.1:4747 &
+socat TCP-LISTEN:4801,fork,reuseaddr TCP:127.0.0.1:8133 &
+exec node /opt/ultimate/bin/ultimate.ts ~/esp32 --port 4747 --no-open

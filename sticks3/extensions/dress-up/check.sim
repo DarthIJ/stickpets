@@ -1,0 +1,41 @@
+# Try both hats, keep the cap after a power cycle, then take it off.
+usb on
+wait 2s
+shake 12
+press b
+press a
+expect scene 2 .* stage Sprout name Pebble
+expect dress-up hat No hat
+# Starter-demo home menu: Feed, Play, Read, Sleep, Dress up, Settings.
+press b
+press b
+press b
+press b
+press b
+expect scene 2 menu 1 choice 4
+press a
+expect scene 2 menu 0
+expect dress-up hat Sun hat
+shot sun-hat.png
+press b
+press b
+press b
+press b
+press b
+press a
+expect scene 2 menu 0
+expect dress-up hat Star cap
+power
+power
+wait 2s
+expect scene 2 .* stage Sprout name Pebble
+expect dress-up hat Star cap
+shot star-cap.png
+press b
+press b
+press b
+press b
+press b
+press a
+expect scene 2 menu 0
+expect dress-up hat No hat

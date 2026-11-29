@@ -1,0 +1,45 @@
+#!/bin/bash
+# Replay the check.sim of every extension a stick's setup file names, each from a new egg, on that stick.
+#   sim/stick-check starter-demo [extension]  (optional: replay only the named extension)
+# Screenshots go to sim/out/<stick>/<extension>/ (sim/out/<stick>.<language>/<extension>/ with STICK_LANGUAGE, which
+# replays them in another language with the text audit on, as sim/check).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+  echo "usage: sim/stick-check <stick> [extension]" >&2
+  exit 2
+fi
+stick="$1" only="${2:-}"
+[[ $stick =~ ^[a-z0-9-]+$ ]] || { echo "sim/stick-check: '$stick' isn't a stick name" >&2; exit 2; }
+file="family/sticks/$stick.json"
+[ -f "$file" ] || file="sticks/$stick.json"
+[ -f "$file" ] || { echo "sim/stick-check: no family/sticks/$stick.json or sticks/$stick.json" >&2; exit 2; }
+saves=$(mktemp -d "${TMPDIR:-/tmp}/sticks3-stick.XXXXXX")
+trap 'rm -rf "$saves"' EXIT
+language="${STICK_LANGUAGE:-$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["language"])' "$file")}"
+[[ $language =~ ^[a-z]{2,3}(-[a-z]{2})?$ ]] || { echo "sim/stick-check: '$language' isn't a language code" >&2; exit 1; }
+[ "$language" = en ] || export SIM_TEXT_AUDIT=1
+names=$(python3 -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["extensions"]))' "$file")
+found=0
+while IFS= read -r name; do
+  [ -n "$names" ] || break
+  [ -z "$only" ] || [ "$name" = "$only" ] || continue
+  found=1
+  [[ $name =~ ^[a-z][a-z0-9-]{0,11}$ ]] || { echo "sim/stick-check: '$name' isn't an extension name" >&2; exit 1; }
+  dir="family/extensions/$name"
+  [ -d "$dir" ] || dir="extensions/$name"
+  [ -f "$dir/check.sim" ] || { echo "sim/stick-check: no $dir/check.sim" >&2; exit 1; }
+  export SIM_OUT="sim/out/$stick${STICK_LANGUAGE:+.$STICK_LANGUAGE}/$name"
+  rm -rf "$SIM_OUT"
+  SIM_SAVE=$(mktemp -d "$saves/save.XXXXXX") STICK="$stick" sim/run "$dir/check.sim" </dev/null
+  if [ -s "$SIM_OUT/text-audit.txt" ]; then
+    echo "sim/stick-check: $name in '$language': text runs past its box or lacks a letter (SIM_TEXT_AUDIT):" >&2
+    sed 's/^/  /' "$SIM_OUT/text-audit.txt" >&2
+    exit 1
+  fi
+  echo "sim/stick-check: $name passes on $stick"
+done <<<"$names"
+if [ -n "$only" ] && [ "$found" = 0 ]; then
+  echo "sim/stick-check: '$only' is not on $stick" >&2
+  exit 2
+fi

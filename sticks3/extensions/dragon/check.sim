@@ -1,0 +1,134 @@
+# Hatch, name and care for the dragon. Screenshots are native StickS3 size.
+usb on
+wait 2s
+expect scene 0 .* stage Dragon egg .* mood Unhatched
+shake 8
+expect scene 0 .* stage Dragon egg
+shot egg.png
+shake 4
+press b
+expect scene 1 .* stage Hatchling name Cinder naming 1
+press a
+wait 1s
+expect scene 2 .* stage Hatchling name Cinder naming 0 mood Feeling toasty!
+shot home.png
+
+clock +4h
+wait 1s
+expect mood My fire is low! food 50 fire 24 joy 49
+press b
+press a
+expect food 86 fire 24 joy 49
+press b
+press b
+press a
+expect food 86 fire 64 joy 49
+press b
+press b
+press b
+press a
+expect food 86 fire 64 joy 87
+wait 3s
+
+# Flame Breath: one lantern per puff even when the first sound lasts a while.
+press b
+press b
+press b
+press b
+press a
+expect scene 3
+press a
+expect scene 4 .* game Flame Breath
+wait 3s
+expect scene 5 .* game Flame Breath score 0
+hum 440
+wait 0.2s
+expect scene 5 .* game Flame Breath score 1
+shot game1.png
+wait 0.7s
+expect scene 5 .* game Flame Breath score 1
+hum off
+wait 0.2s
+hum 440
+wait 0.2s
+expect scene 5 .* game Flame Breath score 2
+hum off
+wait 0.5s
+hum 440
+wait 0.2s
+hum off
+wait 0.5s
+hum 440
+wait 0.2s
+hum off
+wait 0.5s
+# A is the quiet alternative to blowing.
+press a
+wait 1.5s
+expect scene 6 .* joy 100 stars 3 bestFlame 5 .* game Flame Breath score 5
+
+# Sky Dodge: tilt through the gems and storm clouds, then finish the flight.
+press a
+press b
+press b
+press b
+press b
+press a
+press b
+press a
+expect scene 4 .* game Sky Dodge
+wait 3s
+expect scene 5 .* game Sky Dodge
+tilt -0.6
+wait 0.8s
+tilt 0
+wait 0.4s
+tilt 0.6
+wait 0.6s
+tilt 0
+wait 1s
+expect scene 5 .* game Sky Dodge
+shot game2.png
+wait 20s
+expect scene 6 .* bestFlame 5 bestSky 1 game Sky Dodge score 1
+press a
+
+# A few check-ins keep the dragon cheerful through its first day.
+clock +6h
+wait 2s
+expect scene 2 .* stage Fledgling name Cinder
+press b
+press a
+press b
+press b
+press a
+press b
+press b
+press b
+press a
+clock +7h
+wait 2s
+press b
+press a
+press b
+press b
+press a
+press b
+press b
+press b
+press a
+clock +7h
+wait 4s
+expect scene 2 .* stage Golden dragon name Cinder naming 0 mood My fire is low!
+press b
+press b
+press a
+wait 2s
+expect scene 2 .* stage Golden dragon name Cinder naming 0 mood Feeling toasty!
+shot adult.png
+
+power
+power
+wait 2s
+expect scene 2 .* stage Golden dragon name Cinder .* bestFlame 5 bestSky 1
+state

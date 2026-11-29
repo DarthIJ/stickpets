@@ -1,0 +1,127 @@
+#!/usr/bin/env node
+// One-off, for a Studio from before the studio extension was built in (P4): sorts its ~/.ultimate into what the old
+// start copied there from its image (deleted: the new image brings them as the built-in studio extension) and what the
+// family made or changed (kept). Run it in the old container, which still has the image's copies to compare with, just
+// before starting the new image (studio/deploy up does); it changes nothing else, and runs once (migrated/.done).
+//   studio/migrate [old user dir, default /opt/studio/user] [--dry-run]
+// A copied file someone changed since is never deleted: an agent with text added at its end becomes an overlay with
+// that text (~/.ultimate/agents/<name>.md, "User additions"); anything else moves to ~/.ultimate/migrated/.
+const fs = require('fs')
+const path = require('path')
+const args = process.argv.slice(2)
+const dry = args.includes('--dry-run')
+const old = args.find((arg) => !arg.startsWith('--')) ?? '/opt/studio/user'
+const home = path.join(process.env.HOME, '.ultimate')
+const read = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : undefined)
+const report = { deleted: [], kept: [], overlays: [], moved: [] }
+const rel = (file) => path.relative(home, file)
+const remove = (file) => {
+  report.deleted.push(rel(file))
+  if (!dry) fs.rmSync(file, { recursive: true, force: true })
+}
+const moveAside = (file) => {
+  let to = path.join(home, 'migrated', rel(file))
+  const taken = (file) => fs.lstatSync(file, { throwIfNoEntry: false }) !== undefined // a dangling link is taken too
+  for (let n = 2; taken(to); n++) to = path.join(home, 'migrated', `${rel(file)}.${n}`) // never over a rescue
+  report.moved.push(`${rel(file)} → ${rel(to)}`)
+  if (dry) return
+  fs.mkdirSync(path.dirname(to), { recursive: true })
+  fs.renameSync(file, to)
+}
+const done = path.join(home, 'migrated', '.done')
+if (fs.existsSync(done)) {
+  console.log(`migrate: already done (${fs.readFileSync(done, 'utf8').trim()})`)
+  process.exit(0)
+}
+if (!fs.existsSync(path.join(old, 'agents'))) {
+  console.error(`migrate: ${old} is not an old Studio's user folder (no agents/)`)
+  process.exit(1)
+}
+
+// The house rules as the old start wrote them on every start: the image's, then "Speak <language> …" when
+// STUDIO_LANGUAGE asked (en, es, it); appended so to Bun-Bun and the builders too.
+const rules = read(path.join(old, 'house-rules.md'))
+const speak = (language) => `\nSpeak ${language} with the child; code and commits stay in English.\n`
+const rulesThen = [rules, rules + speak('Spanish'), rules + speak('Italian')]
+const speech = { Spanish: 'es', Italian: 'it' }
+const rulesFile = path.join(home, 'house-rules.md')
+const mine = fs.lstatSync(rulesFile, { throwIfNoEntry: false })?.isFile() ? read(rulesFile) : undefined
+const spoken = mine && /\n\nSpeak (Spanish|Italian) with the child; code and commits stay in English\.\n$/.exec(mine)
+const language = spoken ? speech[spoken[1]] : 'en'
+const settings = path.join(home, 'stickpets.json')
+const present = fs.lstatSync(settings, { throwIfNoEntry: false }) !== undefined
+let set
+try {
+  set = present ? JSON.parse(fs.readFileSync(settings, 'utf8')).language : undefined
+} catch {}
+if (!present && !dry) fs.writeFileSync(settings, JSON.stringify({ language }, null, 2) + '\n') // only a missing file
+if (spoken && (present ? set : language) === language) {
+  // The language line is the Studio's setting now (stickpets.json says the same); the rest is the family's.
+  report.kept.push(`house-rules.md (without its "Speak ${spoken[1]}" line: stickpets.json says "${language}")`)
+  if (!dry) fs.writeFileSync(rulesFile, mine.slice(0, spoken.index) + '\n')
+} else if (fs.lstatSync(rulesFile, { throwIfNoEntry: false })) report.kept.push('house-rules.md')
+// Agents: Bun-Bun and the builders as copied, with the house rules appended; the image's other agent files as they
+// were; and an overlay of each built-in agent holding only the house rules. Any other agent file is the family's.
+const builtins = ['designer', 'dream-pass', 'reviewer', 'scout', 'watcher', 'worker']
+const appended = ['ultimate.md', 'coordinator.md']
+for (const file of fs.readdirSync(path.join(home, 'agents')).toSorted()) {
+  const at = path.join(home, 'agents', file)
+  if (!fs.lstatSync(at).isFile()) {
+    report.kept.push(`agents/${file}`) // a link or folder: not something the old start wrote
+    continue
+  }
+  const text = read(at)
+  const name = /^name: *(.+)$/m.exec(text)?.[1].trim() ?? file.slice(0, -3)
+  const image = read(path.join(old, 'agents', file))
+  // Only the paths the old start wrote: the image's agents/ files, and <built-in>.md for each built-in agent.
+  const base = file.endsWith('.md') ? file.slice(0, -3) : undefined
+  const copies =
+    image !== undefined
+      ? appended.includes(file) ? rulesThen.map((then) => `${image}\n${then}`) : [image]
+      : builtins.includes(base) && name === base
+        ? rulesThen.map((then) => `---\nname: ${name}\naddTools: []\n---\n\n${then}`)
+        : []
+  if (!copies.length) report.kept.push(`agents/${file}`)
+  else if (copies.includes(text)) remove(at)
+  else {
+    // Text added at the end of a copy is the family's: kept as an overlay of the built-in agent ("User additions").
+    const copied = copies.filter((copy) => text.startsWith(copy)).toSorted((a, b) => b.length - a.length)[0]
+    if (copied === undefined) moveAside(at)
+    else {
+      report.overlays.push(`agents/${file}: the text added to it, as User additions (the whole file also in migrated/)`)
+      if (!dry) {
+        const whole = text
+        moveAside(at)
+        fs.writeFileSync(at, `---\nname: ${name}\naddTools: []\n---\n\n${whole.slice(copied.length).trim()}\n`)
+      }
+    }
+  }
+}
+
+// The Studio's screen and server: the image's copies, unless someone changed a file in them.
+const same = (a, b) => {
+  const sa = fs.lstatSync(a), sb = fs.lstatSync(b, { throwIfNoEntry: false })
+  if (!sb || sb.isSymbolicLink() || sa.isDirectory() !== sb.isDirectory() || (sa.mode & 0o111) !== (sb.mode & 0o111)) return false
+  if (!sa.isDirectory()) return fs.readFileSync(a).equals(fs.readFileSync(b))
+  const names = fs.readdirSync(a).toSorted()
+  return names.join('/') === fs.readdirSync(b).toSorted().join('/') && names.every((n) => same(path.join(a, n), path.join(b, n)))
+}
+for (const name of fs.readdirSync(path.join(old, 'extensions'))) {
+  const at = path.join(home, 'extensions', name)
+  if (!fs.existsSync(at)) continue
+  if (same(path.join(old, 'extensions', name), at)) remove(at)
+  else moveAside(at)
+}
+for (const name of fs.readdirSync(path.join(home, 'extensions'), { withFileTypes: true }))
+  if (!fs.existsSync(path.join(old, 'extensions', name.name))) report.kept.push(`extensions/${name.name}`)
+report.kept.push('settings.json')
+if (!dry) {
+  fs.mkdirSync(path.dirname(done), { recursive: true })
+  fs.writeFileSync(done, `${new Date().toISOString()} from ${old}\n`)
+}
+
+const lines = (title, list) => list.length && console.log(`${title}:\n${list.map((line) => `  ${line}`).join('\n')}`)
+lines(dry ? 'would delete (the image\'s copies)' : 'deleted (the image\'s copies)', report.deleted)
+lines('kept (the family\'s)', report.kept)
+lines('overlays (the family\'s additions to a built-in agent)', report.overlays)
+lines('moved aside (an image copy someone changed: look before deleting)', report.moved)

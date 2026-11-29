@@ -1,0 +1,84 @@
+# Changelog
+
+What changed in StickPets (the stick's core, upstream's extensions and the tools), newest first. A family's copy
+follows upstream without shims: when the core changes, family extensions change with it. **Breaking changes** says
+what a family extension or pet has to change and how; the `update-stickpets` skill reads it after an update, runs
+`stickpets check` and fixes only `family/`.
+
+Read the part an update brought with `git diff <before> HEAD -- sticks3/CHANGELOG.md`.
+
+## [Unreleased]
+
+### Breaking changes
+
+- **Keyed strings are gone.** `stickpets::Text`, `r.strings()`, `r.text()` and `strings/en.h` are removed: write the
+  English in the code, marked `T("Dress up")`, and draw it with `tr()` (or a core helper, which translates). A
+  family extension with a `strings/en.h` moves each text to where `r.text("<key>")` read it, inside `T()`.
+- **`strings/` in an extension holds translations only:** `strings/<language>.json`. Anything else there fails the
+  build.
+
+### Added
+
+- **Languages.** `"language": "es"` in a stick's setup file builds it in Spanish (`it`: Italian). A language is a
+  pack, `extensions/lang-<code>/`, with its alphabet, fonts and translations; adding one needs no core change
+  ("Languages" in `extensions/README.md`). English sticks are unchanged, byte for byte.
+- Font roles, `font::title()`, `big()`, `body()`, `small()`, `reading()` (`core/engine/fonts.h`): today's fonts in
+  English, Latin-1 versions in Spanish and Italian. `font::fit` and `font::Box`.
+- `STICK_LANGUAGE=<code>` builds or replays any stick in another language (`sim/run`, `sim/check`,
+  `sim/stick-check`, `device-check`), with the simulator's text audit (`SIM_TEXT_AUDIT=1`) on: text past its box or
+  a letter its font lacks fails. `stickpets check` replays upstream's English sticks in every upstream pack and lists
+  the words each language still lacks.
+- `languages.py`: the words each pack is missing (`--todo` prints them as JSON to fill in).
+- `check.sim` lines starting `[en]` or `[!en]` run only in English, or only in other languages.
+- Spell It works on letters, not bytes, and takes its letters from the language pack (Ñ in Spanish).
+- `sticks/starter-es.json`, `starter-it.json`, `wizard-es.json` and `dragon-it.json`.
+- `/state` says why the bootloader turned the last image down, after `rejected <sha>`: `aborted <start>` (restarted
+  while on trial) or `gave-up <start>` (not online in its minute), with how the start after it came about, e.g.
+  `aborted power-on`. Kept in NVS (`trial`) until another image is turned down. Before, a turned-down update
+  didn't say whether it crashed, gave up or lost power.
+
+## [0.2.0] - 2026-11-29
+
+### Breaking changes
+
+- **The cookbook is gone.** `cookbook/`, its `starter.patch` recipes and `cookbook/check` are deleted. Every recipe
+  is an extension now: `extensions/fact-book`, `second-game`, `dress-up` and `bedtime`. Something made from a recipe
+  keeps working where it is; to share a new idea, make an extension (`.agents/skills/make-extension`).
+- **`sim/check` names a stick's plain build after the stick,** not the pet (`.pio/<stick>.plain.json`). Only a script
+  that read that file by name needs to change.
+- **Landings run `sticks3/stickpets check`** (every stick) instead of `sticks3/sim/check` (one stick).
+
+### Added
+
+- `stickpets check [--strict] [-j N] [stick…]`: builds every stick for the simulator and the real stick,
+  replays each pet's scripts and each extension's `check.sim`, and names exactly which stick or extension broke. It
+  also runs the safety lint (extensions must not reach NVS, Wi-Fi, HTTP or updates; a warning unless `--strict`),
+  `core-edit-check` (always a warning) and, checking every stick, `sim/stickpets/check`. Landings run it.
+- `"checkStick"` in an `extension.json`: the stick its `check.sim` is written for, where `stickpets check` replays
+  it (without it: on every stick that has the extension).
+- Registry hooks `r.worn(fn)` (drawn on the pet at home, at its head anchor) and `r.minute(fn)` (each life minute,
+  after the pet's own sleep rule). Pets call `stickpets::registry.drawWorn(...)` after drawing themselves at home;
+  a pet that doesn't simply shows nothing worn. All eight public pets do.
+- `extensions/dress-up` (a hat at the head anchor) and `extensions/bedtime` (asleep at night, up in the morning).
+  `sticks/starter-demo.json` carries all four example extensions.
+- This changelog, and the agent skills `update-stickpets` and `make-extension` in `.agents/skills/`.
+
+## [0.1.0] - 2026-11-29
+
+### Breaking changes
+
+- **The core split.** `src/` became `core/` (shared code), `extensions/` (upstream's pets and extensions) and
+  `family/` (a family's own pets, extensions and stick setup files, which upstream never touches). A pet in
+  `src/pets/<name>/` moves to `family/extensions/<name>/` with an `extension.json` of kind `pet`.
+- **Every stick builds from a setup file** (`family/sticks/<stick>.json` or `sticks/<stick>.json`, picked with
+  `STICK=`); the `custom_pet` build option and the per-pet `[env:…]` sections are gone.
+- **Every pet defines `stickpets::drawPet`, `petHead` and `reward`** (`core/stickpets/look.h`). There is no
+  fallback: a pet without them doesn't link.
+- **A home-menu `life::Action` starts with a stable lowercase id** (`"feed"`, `"play"`, …) before its label.
+
+### Added
+
+- Extensions: a folder with `extension.json`, a `registerExtension(stickpets::Registry &)`, `strings/en.h` and a
+  `check.sim`. Hooks for Play rows, menu rows, saved records, new egg and full reset, the room, `/state`, icons and
+  scenes. `stick.py` checks each extension and generates the stick's `registry.cpp`.
+- A pet with its own save (`"ownSave": true`) keeps its extensions' records beside it.

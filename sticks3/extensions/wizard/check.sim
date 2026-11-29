@@ -1,0 +1,105 @@
+# Hatch an apprentice, read a real fact, earn stars and grow into a wizard.
+usb on
+wait 2s
+expect scene 0 .* stage Rune Egg .* mood Unhatched
+shot egg.png
+shake 12
+press b
+expect scene 1 .* stage Little Familiar name Nimbus
+press a
+wait 1s
+expect scene 2 .* stage Little Familiar name Nimbus mood Feeling sparkly
+shot home.png
+
+press b
+press a
+expect scene 2 .* mana 80 snacks 100 curiosity 70
+press b
+press b
+press a
+expect scene 3 .* curiosity 100 .* books 1
+press a
+press b
+press b
+press b
+press a
+expect scene 2 .* mana 100 snacks 100 curiosity 100
+
+# Open Play, start Potion Stir and put a few shakes into the brew.
+press b
+press b
+press b
+press b
+press a
+expect scene 4 .* choice 0
+press a
+expect scene 5 .* game Potion Stir
+wait 2s
+shake 7
+expect scene 6 .* game Potion Stir score 7
+shot game1.png
+# Let the first WAIT pass, then stir again. Ten good shakes earn a star.
+wait 1050ms
+shake 3
+wait 6400ms
+expect scene 7 .* stars 1 stir 10 spell 0 game Potion Stir score 10
+press a
+
+# Pick Spell Cast. The seeded first word is GLOW; use B to highlight and A to pick.
+press b
+press b
+press b
+press b
+press a
+press b
+press a
+expect scene 5 .* game Spell Cast
+wait 2s
+expect scene 6 .* game Spell Cast score 0
+wait 2200ms
+[en] press b
+[en] press a
+[en] press a
+shot game2.png
+[en] press a
+[en] press b
+[en] press a
+[en] expect scene 6 .* game Spell Cast score 1
+# In Spanish the same word is SUEÑO, spelled through its Ñ card.
+[es] wait 400ms
+[es] press b
+[es] press b
+[es] press b
+[es] press a
+[es] press b
+[es] press a
+[es] press b
+[es] press b
+[es] press a
+[es] shot game2.png
+[es] press a
+[es] press a
+[es] expect scene 6 .* game Spell Cast score 1
+# The next word times out without any more letters picked (in Italian, this first one does).
+wait 36s
+[en] expect scene 7 .* stars 2 stir 10 spell 1 game Spell Cast score 1
+[es] expect scene 7 .* stars 2 stir 10 spell 1 game Spell Cast score 1
+[it] expect scene 7 .* stars 1 stir 10 spell 0 game Spell Cast score 0
+[!en !es !it] expect scene 7 .* stars [12] stir 10 spell [01] game Spell Cast score [01]
+press a
+
+clock +1d
+wait 1s
+expect scene 2 .* stage Apprentice name Nimbus
+clock +1d
+wait 1s
+expect scene 2 .* stage Moon Path name Nimbus .* books 1
+shot adult.png
+power
+power
+wait 2s
+[en] expect scene 2 .* stage Moon Path name Nimbus .* books 1 stars 2 stir 10 spell 1
+[es] expect scene 2 .* stage Moon Path name Nimbus .* books 1 stars 2 stir 10 spell 1
+[it] expect scene 2 .* stage Moon Path name Nimbus .* books 1 stars 1 stir 10 spell 0
+[!en !es !it] expect scene 2 .* stage Moon Path name Nimbus .* books 1 stars [12] stir 10 spell [01]
+state

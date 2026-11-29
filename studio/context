@@ -1,0 +1,16 @@
+#!/bin/bash
+# Puts the Studio image's build context in <dir> (studio/deploy and studio/doctor build from it): the Dockerfile, the
+# container's start and seeds, the studio extension, this repo's HEAD as a bundle (a new Studio's first copy of the
+# game, and the release its Update button offers) with RELEASE naming it, and sticks3/ for the toolchain the image keeps.
+#   studio/context <dir>
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+dir=${1:?usage: studio/context <dir>}
+mkdir -p "$dir/studio"
+cp "$here/Dockerfile" "$dir/"
+cp -R "$here/start" "$here/seed" "$here/migrate" "$dir/studio/"
+cp -R "$here/extension" "$dir/extension"
+git -C "$here/.." bundle create -q "$dir/studio/esp32.bundle" HEAD
+# What Update compares the game's studio/ with: the commit, and the tree of studio/ the image is built from.
+echo "$(git -C "$here/.." rev-parse HEAD) $(git -C "$here/.." rev-parse HEAD:studio)" >"$dir/studio/RELEASE"
+git -C "$here/.." archive HEAD sticks3 | tar -x -C "$dir"

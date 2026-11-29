@@ -1,0 +1,8 @@
+{
+  "name": "lang-it",
+  "version": "0.1.0",
+  "kinds": ["language"],
+  "language": "it",
+  "alphabet": "ABCDEFGHILMNOPQRSTUVZ",
+  "fonts": "latin1"
+}

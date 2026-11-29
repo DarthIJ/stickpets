@@ -1,0 +1,136 @@
+# A match day at Touchline Club: hatch, name, care, both games, grow up, reload.
+usb on
+wait 2s
+shake 5
+expect scene 0 .* stage Egg .* mood Unhatched
+shot egg.png
+shake 7
+press b
+expect scene 1 .* stage Rookie name Zip
+press a
+wait 1400ms
+expect scene 2 .* stage Rookie name Zip mood Match ready! energy 74 skill 60 spirit 66
+shot home.png
+
+# Let the needs drop enough for each action to make a visible difference.
+clock +6h
+wait 100ms
+expect energy 59 skill 54 spirit 5[56]
+press b
+press a
+expect energy 91 skill 54 spirit 5[56]
+press b
+press b
+press a
+expect energy 83 skill 82 spirit 5[56]
+press b
+press b
+press b
+press a
+expect energy 100 skill 82 spirit 5[56]
+press b
+press b
+press b
+press b
+press a
+expect energy 100 skill 82 spirit (89|90)
+
+# Penalty: aim away from the keeper, charge up, and kick.
+press b
+press b
+press b
+press b
+press b
+press a
+expect scene 3
+press a
+expect scene 4
+expect round Penalty score 0
+wait 2350ms
+tilt -1
+shake 4
+expect scene 5
+shot game1.png
+press a
+wait 1s
+expect round Penalty score 1
+# Take the other four kicks. The keeper saves some of the uncharged shots.
+tilt 1
+wait 320ms
+press a
+wait 1300ms
+tilt -1
+wait 320ms
+press a
+wait 1300ms
+tilt 1
+wait 320ms
+press a
+wait 1300ms
+tilt -1
+wait 320ms
+press a
+wait 1750ms
+expect scene 6 .* skill 92 .* stars 1 penalty 2 keepy 0
+expect round Penalty score 2
+wait 1s
+press a
+
+# Keepy-uppy: fox under each landing ring, then check the saved high score.
+tilt 0
+press b
+press b
+press b
+press b
+press b
+press a
+press b
+press a
+expect scene 4
+expect round Keepy-uppy score 0
+wait 4250ms
+expect scene 5
+expect round Keepy-uppy score 1
+tilt -0.8
+wait 420ms
+shot game2.png
+wait 1580ms
+tilt 0.8
+wait 2s
+tilt -0.45
+wait 2s
+tilt 0.4
+wait 3s
+expect scene 6 .* spirit 100 stars 4 penalty 2 keepy 5
+expect round Keepy-uppy score 5
+press a
+tilt 0
+
+# A visit on day 1 keeps the good-care ratio up as Zip grows.
+clock +18h
+wait 100ms
+expect scene 2 .* stage Striker name Zip
+press b
+press a
+press b
+press b
+press a
+press b
+press b
+press b
+press a
+press b
+press b
+press b
+press b
+press a
+clock +1d
+wait 100ms
+expect scene 2 .* stage Legend name Zip
+wait 3200ms
+shot adult.png
+power
+power
+wait 2s
+expect scene 2 .* stage Legend name Zip .* stars 4 penalty 2 keepy 5
+state

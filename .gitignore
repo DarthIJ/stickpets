@@ -1,0 +1,7 @@
+.pio/
+sticks3/sim/save/
+sticks3/sim/out/
+.vscode/
+__pycache__/
+# Firmware images and flash backups can hold a stick's Wi-Fi password: keep them out of git (tools/leak-check)
+*.bin

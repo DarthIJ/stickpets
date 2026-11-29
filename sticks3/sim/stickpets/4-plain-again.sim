@@ -1,0 +1,4 @@
+# Back to the plain starter, as after a rollback: the pet and its best still load.
+usb on
+wait 2s
+expect scene 2 .* name Pebble .* best 2

@@ -1,0 +1,7 @@
+{
+  "name": "second-game",
+  "version": "0.1.0",
+  "kinds": ["game"],
+  "records": ["second-game"],
+  "checkStick": "starter-demo"
+}

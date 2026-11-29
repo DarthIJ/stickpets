@@ -1,0 +1,7 @@
+{
+  "name": "fact-book",
+  "version": "0.1.0",
+  "kinds": ["feature"],
+  "records": ["fact-book"],
+  "checkStick": "starter-demo"
+}

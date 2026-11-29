@@ -1,0 +1,51 @@
+# The starter with second-game: hatch, choose Glow Bugs in Play and copy the lights. Its best is kept after a power cycle.
+# The extension's lines in /state come after the pet's line. Run it: STICK=starter-demo sim/run extensions/second-game/check.sim
+usb on
+wait 2s
+shake 12
+press b
+press a
+wait 1s
+expect scene 2 .* stage Sprout name Pebble .* best 0
+expect second-game best 0 score 0
+
+# Home menu: Feed, Play. Play picker: Star Catch, Glow Bugs, Back.
+press b
+press b
+press a
+expect scene 3 menu 0 choice 0
+press b
+expect scene 3 menu 0 choice 1
+shot picker.png
+press a
+expect scene 4
+wait 4.42s
+expect scene 5
+expect second-game best 0 score 0
+# The simulator seed gives B B B, then B B B A.
+press b
+press b
+press b
+expect scene 5
+expect second-game best 0 score 1
+wait 2.23s
+shot glow-bugs.png
+wait 0.56s
+press b
+press b
+press b
+press a
+expect scene 5
+expect second-game best 0 score 2
+# Watch the next pattern, then let the turn end.
+wait 8s
+expect scene 6 .* fun 95 .* stars 1 best 0
+expect second-game best 2 score 2
+shot result.png
+press a
+expect scene 2
+power
+power
+wait 2s
+expect scene 2 .* stage Sprout name Pebble .* fun 95 .* stars 1 best 0
+expect second-game best 2

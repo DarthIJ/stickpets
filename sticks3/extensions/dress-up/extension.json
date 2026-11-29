@@ -1,0 +1,7 @@
+{
+  "name": "dress-up",
+  "version": "0.1.0",
+  "kinds": ["feature"],
+  "records": ["dress-up"],
+  "checkStick": "starter-demo"
+}

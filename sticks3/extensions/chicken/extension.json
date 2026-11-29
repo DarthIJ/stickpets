@@ -1,0 +1,7 @@
+{
+  "name": "chicken",
+  "version": "0.1.0",
+  "kinds": ["pet"],
+  "animal": "chicken",
+  "records": ["best"]
+}

@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""bounded <seconds> <command...>: runs the command in a process group of its own, and stops all of it (TERM, then
+KILL 5 s later) when it is not done in time, or when this is stopped itself. Exits with the command's code, or 124 when
+it ran out of time. For the link checks: a build or a docker call that hangs takes its compilers and helpers with it.
+"""
+import os
+import signal
+import subprocess
+import sys
+
+limit, command = float(sys.argv[1]), sys.argv[2:]
+child = subprocess.Popen(command, start_new_session=True)
+
+
+def stop(*_):
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(child.pid, sig)
+            child.wait(5)
+            return
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            pass
+
+
+def stopped(signum, _):
+    stop()
+    sys.exit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, stopped)
+signal.signal(signal.SIGINT, stopped)
+try:
+    sys.exit(child.wait(limit))
+except subprocess.TimeoutExpired:
+    print(f"bounded: {command[0]} not done after {limit:g} s", file=sys.stderr)
+    stop()
+    sys.exit(124)

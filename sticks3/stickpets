@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Run the StickPets checks from any working directory."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import threading
+import time
+
+import languages
+
+
+LOGS = Path(".pio/check")
+NAME = re.compile(r"[a-z][a-z0-9-]{0,11}")
+HEADER = re.compile(r"(?:WiFi\w*|HTTPClient|Preferences|nvs\w*|Update|esp_\w*)\.h")
+SAFE_ESP = {"esp_random", "esp_timer_get_time"}  # harmless: a random number, the time since boot
+# Match comments and strings too, so an API name there isn't mistaken for a use.
+TOKENS = re.compile(
+    r'''//[^\n]*|/\*.*?\*/|^[ \t]*\#[ \t]*include[ \t]*[<"](?P<header>[^>"\n]+)[>"]'''
+    r'''|"(?:\\.|[^"\\])*"|(?<!\w)'(?:\\.|[^'\\\n])*'|'''
+    r"\b(?P<api>(?:WiFi|HTTPClient|Preferences|nvs_|esp_)\w*|Update(?=[ \t]*\.))",
+    re.MULTILINE | re.DOTALL,
+)
+EXT_FOLDER = r"(?:family/)?extensions/(?P<extension>[^/\s:]+)"
+COMPILE_ERROR = re.compile(rf"(?:^|/)(?P<location>{EXT_FOLDER}/[^:]+:\d+):(?:\d+:)?\s*(?:fatal )?error:")
+OUTPUT_LOCK = threading.Lock()
+
+
+def say(message):
+    with OUTPUT_LOCK:
+        print(message, flush=True)
+
+
+def read_object(path):
+    # stick.py reports invalid manifests/setup files during the build.
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def safety_lint(folders, strict):
+    count = 0
+    level = "FAIL" if strict else "WARN"
+    for folder in folders:
+        pet = read_object(folder / "extension.json").get("kinds") == ["pet"]
+        for path in sorted(folder.rglob("*")):
+            if path.suffix not in (".c", ".cc", ".cpp", ".h", ".hpp") or not path.is_file():
+                continue
+            source = path.read_text(encoding="utf-8", errors="replace")
+            for token in TOKENS.finditer(source):
+                header, api = token.group("header", "api")
+                if header:
+                    name = Path(header).name
+                    if not HEADER.fullmatch(name) or (pet and name == "Preferences.h"):
+                        continue
+                    finding = f"restricted include {header}"
+                elif api and api not in SAFE_ESP and not (pet and api == "Preferences"):
+                    finding = f"restricted API {api}"
+                else:
+                    continue
+                count += 1
+                line = source.count("\n", 0, token.start()) + 1
+                say(f"{path}:{line}: {level} {finding}")
+    say(f"safety lint: {level if count else 'ok'} ({count} findings)")
+    return count
+
+
+def extension_names(setup):
+    names = setup.get("extensions")
+    if not isinstance(names, list):
+        return []
+    return list(dict.fromkeys(name for name in names if isinstance(name, str) and NAME.fullmatch(name)))
+
+
+def build_failure(stick, lines, fallback):
+    for line in lines:
+        if "stick.py: " in line:
+            diagnostic = line.split("stick.py: ", 1)[1]
+            # These are status messages from a successful setup, not diagnostics.
+            if re.match(rf"{EXT_FOLDER} replaces extensions/", diagnostic) or re.match(
+                r"[^:]+\.json: [a-z][a-z0-9-]* with ", diagnostic
+            ):
+                continue
+            path = re.search(rf"{EXT_FOLDER}/[^\s]", diagnostic)
+            named = re.match(r"(?:no )?(?:extension(?: name)?|pet) '([^']+)'", diagnostic)
+            if path or named:
+                name = path["extension"] if path else named[1]
+                return f"extension {name} (built for stick {stick}): {diagnostic}"
+            return f"{fallback}: {diagnostic}"
+        registry = re.match(r"extension ([a-z][a-z0-9-]*): ", line)  # core/stickpets/registry.cpp stopping the simulator
+        if registry:
+            return f"extension {registry[1]} (on stick {stick}): {line.split(': ', 1)[1]}"
+        error = COMPILE_ERROR.search(line)
+        if error:
+            return (f"extension {error['extension']} (built for stick {stick}): "
+                    f"compile error at {error['location']}")
+    return fallback
+
+
+def upstream_english(stick, setup):
+    return (Path("sticks") / f"{stick}.json").is_file() and setup.get("language") == "en" \
+        and (Path("extensions") / str(setup.get("pet"))).is_dir()
+
+
+def elapsed(start):
+    return f"{time.monotonic() - start:.0f}s"
+
+
+def step(label, log, command, env, fallback, stick=None):
+    start = time.monotonic()
+    with log.open("w", encoding="utf-8") as output:
+        try:
+            with subprocess.Popen(command, env=env, stdout=output, stderr=subprocess.STDOUT) as process:
+                while True:
+                    try:
+                        status = process.wait(timeout=45)
+                        break
+                    except subprocess.TimeoutExpired:
+                        say(f"… {label} {elapsed(start)}")
+        except OSError as error:
+            print(error, file=output)
+            status = 1
+    result = f"{'FAIL' if status else 'ok'} {label} ({elapsed(start)}) — {log}"
+    if not status:
+        say(result)
+        return None
+    lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    say("\n".join([result, *lines[-30:]]))
+    return build_failure(stick, lines, fallback) if stick else fallback
+
+
+def check_stick(stick, replays, jobs, languages=()):
+    directory = LOGS / stick
+    directory.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, STICK=stick, STICKPETS_CHECK="1")
+    env.setdefault("PLATFORMIO_RUN_JOBS", str(max(1, (os.cpu_count() or 1) // jobs)))
+
+    def run(label, file, command, fallback=None, language=None):
+        run_env = dict(env, STICK_LANGUAGE=language) if language else env
+        return step(f"{stick} {label}", directory / f"{file}.log", command, run_env,
+                    fallback or f"stick {stick}: {label}", stick)
+
+    failures = [run("sim/check", "sim", ["sim/check", stick])]
+    for name in replays:
+        failures.append(run(f"{name} check.sim", f"extension-{name}", ["sim/stick-check", stick, name],
+                            f"extension {name} on {stick}: check.sim"))
+    failures.append(run("device build", "device", ["./device-check"]))
+    # The same scripts in each language pack's words, with the text audit on (sim/check).
+    for language in languages:
+        failures.append(run(f"sim/check in {language}", f"sim.{language}", ["sim/check", stick], language=language))
+        for name in replays:
+            failures.append(run(f"{name} check.sim in {language}", f"extension-{name}.{language}",
+                                ["sim/stick-check", stick, name], f"extension {name} on {stick} in {language}: check.sim",
+                                language))
+    return [failure for failure in failures if failure]
+
+
+def check(args):
+    start = time.monotonic()
+    os.chdir(Path(__file__).resolve().parent)
+    folders = [folder for root in ("extensions", "family/extensions")
+               for folder in sorted(Path(root).glob("*")) if folder.is_dir()]
+    extensions = {folder.name: folder for folder in folders}
+    sticks = {path.stem: read_object(path) for root in ("sticks", "family/sticks")
+              for path in sorted(Path(root).glob("*.json")) if path.is_file()}
+    failures = []
+    count = safety_lint(folders, args.strict)
+    if count and args.strict:
+        failures.append(f"safety lint: {count} findings")
+    subprocess.run(["./core-edit-check"], check=False)
+
+    used = set()
+    for setup in sticks.values():
+        used.update(extensions.get(name) for name in extension_names(setup))
+        if isinstance(setup.get("pet"), str):
+            used.add(extensions.get(setup["pet"]))
+    for folder in folders:
+        if folder not in used and not languages.PACK.match(folder.name):
+            say(f"WARN {folder}: on no stick")
+
+    # Upstream's English sticks replay in every upstream language pack; a family's sticks only in their own language.
+    try:
+        packs = sorted(code for code in languages.packs(".") if Path(f"extensions/lang-{code}").is_dir())
+        for code, unit, upstream, missing, unused in languages.report("."):
+            if missing and upstream:
+                say(f"WARN {code}: {unit}: {len(missing)} words still English (python3 languages.py {unit})")
+            if unused:
+                say(f"WARN {code}: {unit}: {len(unused)} translations of words no longer in its code")
+    except languages.LanguageError as error:
+        failures.append(str(error))
+        packs = []
+
+    # An extension's check.sim replays on the stick it was written for ("checkStick" in its extension.json), else on
+    # every stick that has it: menus differ between pets, so a script for one stick's menu can't drive another's.
+    replays = {}
+    for host, setup in sticks.items():
+        if args.sticks and host not in args.sticks:
+            continue
+        for name in extension_names(setup):
+            target = read_object(extensions[name] / "extension.json").get("checkStick") if name in extensions else None
+            if target is not None and not (isinstance(target, str) and NAME.fullmatch(target)):
+                failures.append(f"extension {name}: checkStick in its extension.json isn't a stick's name")
+                continue
+            if target and (target not in sticks or name not in extension_names(sticks[target])):
+                failures.append(f"extension {name}: its checkStick '{target}' is no stick with it")
+                continue
+            names = replays.setdefault(target or host, [])
+            if name not in names:
+                names.append(name)
+
+    selected = []
+    for stick in dict.fromkeys(args.sticks or sorted(sticks)):
+        if stick not in sticks:
+            failures.append(f"stick {stick}: no setup file")
+        elif not NAME.fullmatch(stick):
+            failures.append(f"stick {stick}: invalid stick name")
+        else:
+            selected.append(stick)
+    jobs = min(args.jobs, max(1, len(selected)))
+    say(f"stickpets check: {len(selected)} sticks, -j {jobs}")
+    dependency_failure = None
+    if jobs > 1:
+        # The build directories are per stick, but cold PlatformIO builds can race installing shared libraries.
+        LOGS.mkdir(parents=True, exist_ok=True)
+        dependency_failure = step("PlatformIO dependencies", LOGS / "dependencies.log",
+                                  ["pio", "pkg", "install", "-s", "-e", "sim", "-e", "sticks3"], None,
+                                  "PlatformIO dependencies (sticks not run)")
+    if dependency_failure:
+        failures.append(dependency_failure)
+    else:
+        with ThreadPoolExecutor(max_workers=jobs) as workers:
+            runs = [workers.submit(check_stick, stick, replays.get(stick, []), jobs,
+                                   packs if upstream_english(stick, sticks[stick]) else ())
+                    for stick in selected]
+            for run in runs:
+                failures.extend(run.result())
+    upgrades = Path("sim/stickpets/check")
+    if not args.sticks and not dependency_failure:
+        # One save through adding and removing extensions.
+        failures.append(step("save upgrades", LOGS / "upgrades.log", [str(upgrades)], None,
+                             "save upgrades: sim/stickpets/check"))
+    failures = list(dict.fromkeys(failure for failure in failures if failure))  # an extension on two sticks: once
+    if failures:
+        say(f"stickpets check: {len(failures)} failures ({elapsed(start)})\n"
+            + "\n".join(f"  {failure}" for failure in failures))
+    else:
+        say(f"stickpets check: passed ({elapsed(start)})")
+    return int(bool(failures))
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="stickpets")
+    action = parser.add_subparsers(dest="command", required=True)
+    command = action.add_parser("check", help="check sticks in the simulator and build their firmware")
+    command.add_argument("--strict", action="store_true", help="fail on extension safety lint findings")
+    command.add_argument("-j", dest="jobs", type=int, default=3, metavar="N", help="parallel sticks (default: 3)")
+    command.add_argument("sticks", nargs="*", metavar="stick", help="stick names (default: every stick)")
+    args = parser.parse_args()
+    if args.jobs < 1:
+        command.error("-j must be at least 1")
+    return check(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

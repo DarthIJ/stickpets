@@ -1,0 +1,19 @@
+# The same save after adding second-game and fact-book (starter-demo): the pet and its best are kept, the new records
+# start empty. Read a book; it is saved.
+usb on
+wait 2s
+expect scene 2 .* name Pebble .* best 2
+expect second-game best 0 score 0 fact-book books 0
+press b
+press b
+press b
+press a
+wait 1s
+press a
+wait 1s
+expect fact-book books 1
+power
+power
+wait 2s
+expect scene 2 .* name Pebble .* best 2
+expect fact-book books 1

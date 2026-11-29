@@ -1,0 +1,17 @@
+#!/bin/bash
+# One save through the extension system's changes: made by the plain starter, then loaded by starter-demo (two
+# extensions added), by starter-demo without fact-book, and by the plain starter again.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+save=$(mktemp -d "${TMPDIR:-/tmp}/sticks3-upgrade.XXXXXX")
+removed="$save/without-fact-book.json"
+trap 'rm -rf "$save"' EXIT
+export SIM_SAVE="$save/save" SIM_OUT="$save/out"
+mkdir -p "$SIM_SAVE"
+python3 -c 'import json, sys; s = json.load(open(sys.argv[1])); s["extensions"].remove("fact-book"); json.dump(s, open(sys.argv[2], "w"))' \
+  sticks/starter-demo.json "$removed"
+STICK=starter sim/run sim/stickpets/1-plain.sim
+STICK=starter-demo sim/run sim/stickpets/2-added.sim
+STICK="$removed" sim/run sim/stickpets/3-removed.sim
+STICK=starter sim/run sim/stickpets/4-plain-again.sim
+echo "sim/stickpets/check: one save loads through adding and removing extensions"

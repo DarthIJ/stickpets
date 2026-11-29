@@ -1,0 +1,162 @@
+#!/bin/bash
+# The stick link on a pretend stick ("Stick link" in README.md): the simulator, served, against sim/fake-studio.py, on
+# one save folder as a stick keeps its flash.
+#   1. It updates: hello, the screen, the image downloaded and checked, got, a restart onto it, its trial, kept.
+#   2. An image whose SHA-256 isn't the one offered is turned away, and nothing changes.
+#   3. A download whose connection closes after its headers is given up, and nothing changes.
+#   4. A hello whose answer stops halfway is given up, and the next hello still comes.
+#   5. With SIM_REJECT_UPDATES=1 the new image crashes on its trial: the stick goes back and names it rejected, and
+#      why: aborted by a panic.
+#   6. The power goes off and on in a new image's first seconds, before it is kept: the stick goes back and says
+#      aborted power-on (seen on a real stick: no crash, otadata ABORTED).
+#
+#   sim/link-check [image.bin]   the first image: a made-up one by default, a real firmware.bin works too
+set -euo pipefail
+cd "$(dirname "$0")/.."
+deadline=$((SECONDS + 900))  # all of it, the simulator's build included
+export STICK="${STICK:-starter}" PLATFORMIO_BUILD_DIR=".pio/sticks/${STICK:-starter}"
+sim/bounded 600 pio run -e sim -s
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/sticks3-link.XXXXXX")
+pids=()
+# Stops this script's own children (the Studio, the stick): TERM, and KILL for any still running after 5 s. Quietly:
+# bash would say each was terminated.
+stop() {
+  if ((${#pids[@]} == 0)); then return; fi
+  kill -TERM "${pids[@]}" 2>/dev/null || true
+  for ((i = 0; i < 50; i++)); do
+    local alive=0
+    for pid in "${pids[@]}"; do if kill -0 "$pid" 2>/dev/null; then alive=1; fi; done
+    ((alive)) || break
+    sleep 0.1
+  done
+  kill -KILL "${pids[@]}" 2>/dev/null || true
+  wait "${pids[@]}" || true
+  pids=()
+} 2>/dev/null
+trap 'stop; rm -rf "$tmp"' EXIT
+free_port() { python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+get() { python3 -c 'import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1], timeout=3).read().decode(), end="")' "$1"; }
+# An image as ESP-IDF makes them: the magic byte first, and the SHA-256 of all of it appended.
+make_image() {
+  python3 -c 'import hashlib, random, sys
+random.seed(sys.argv[2]); body = bytes([0xE9]) + random.randbytes(300000)
+open(sys.argv[1], "wb").write(body + hashlib.sha256(body).digest())' "$1" "$2"
+}
+digest() { tail -c 32 "$1" | head -c 8 | od -An -tx1 | tr -d ' \n'; }
+fail() {
+  echo "link-check: $*" >&2
+  tail -n 20 "$tmp"/*.studio "$tmp"/*.stick >&2 || true
+  exit 1
+}
+
+a="${1:-$tmp/a.bin}" b="$tmp/b.bin" c="$tmp/c.bin"
+[[ -n ${1:-} ]] || make_image "$a" a
+make_image "$b" b
+make_image "$c" c
+A=$(digest "$a") B=$(digest "$b") C=$(digest "$c")
+token=link-check-$RANDOM$RANDOM
+studio_port=$(free_port) stick_port=$(free_port)
+unset SIM_SCRIPT SIM_STATE SIM_REJECT_UPDATES SIM_HELLO_SECONDS
+export SIM_HEADLESS=1 SIM_SAVE="$tmp/save" SIM_PORT=$stick_port SIM_STUDIO_URL=http://127.0.0.1:$studio_port \
+  SIM_STICK_TOKEN=$token
+mkdir -p "$SIM_SAVE"
+
+# Waits for a line in a round's log.
+await() {
+  local file=$tmp/$1 pattern=$2
+  for ((i = 0; i < 300 && SECONDS < deadline; i++)); do
+    if grep -qE "$pattern" "$file"; then return; fi
+    sleep 0.1
+  done
+  fail "no /$pattern/ in $1 after 30 s"
+}
+# A round: a Studio offering an image, and the pretend stick started again on the same saves (as sim/run --serve,
+# but the program itself, so stop() reaches it).
+round() {
+  name=$1 image=$2 commit=$3
+  shift 3
+  echo "link-check: $name"
+  python3 sim/fake-studio.py "$studio_port" "$token" "$image" "$commit" "$@" >"$tmp/$name.studio" 2>&1 &
+  pids+=($!)
+  await "$name.studio" "^listening$"
+  "$PLATFORMIO_BUILD_DIR/sim/program" >"$tmp/$name.stick" 2>&1 &
+  stick=$!
+  pids+=($stick)
+}
+expect_state() {
+  local line
+  line=$(get "http://127.0.0.1:$stick_port/state" | tail -n 1) || fail "the stick's /state didn't answer"
+  [[ $line == "$1" ]] || fail "the stick's /state ends in '$line', not '$1'"
+}
+# The first line matching $2 comes before the first matching $3, in a round's log.
+in_order() {
+  local first second
+  first=$(grep -nE -m1 "$2" "$tmp/$1" | cut -d: -f1) second=$(grep -nE -m1 "$3" "$tmp/$1" | cut -d: -f1)
+  [[ -n $first && -n $second ]] && ((first < second)) || fail "in $1, /$2/ doesn't come before /$3/"
+}
+# Nothing changed: the same slots, no restart, no got, and the stick still runs.
+unchanged() {
+  [[ $(cat "$SIM_SAVE/otadata") == "$before" ]] || fail "$1 changed the stick's slots"
+  ! grep -q restarted "$tmp/$1.stick" || fail "$1 restarted the stick"
+  ! grep -q "^got " "$tmp/$1.studio" || fail "$1 said got"
+  kill -0 "$stick" 2>/dev/null || fail "the stick stopped after $1"
+  expect_state "firmware aaaa111 trusted 1 wifi saved image $A rejected -"
+}
+
+round update "$a" aaaa111
+await update.studio "^hello firmware unknown trusted 1 wifi saved image - rejected - -> update [0-9a-f]{64} [0-9]+ aaaa111$"
+await update.studio "^screen 97974$"
+await update.studio "^got [0-9a-f]{64}$"
+await update.stick "restarted"
+await update.studio "^hello firmware aaaa111 trusted 0 wifi saved image $A rejected - -> ok$"
+await update.studio "^hello firmware aaaa111 trusted 1 wifi saved image $A rejected - -> ok$"
+in_order update.studio "^got " "^hello firmware aaaa111"  # got before the restart
+expect_state "firmware aaaa111 trusted 1 wifi saved image $A rejected -"
+stop
+
+before=$(cat "$SIM_SAVE/otadata")
+round wrong-sha "$b" bbbb222 wrong-sha
+await wrong-sha.studio "^firmware sent"
+await wrong-sha.stick "SHA-256 didn't match: not installed"
+unchanged wrong-sha
+stop
+
+round drop "$b" bbbb222 drop
+await drop.studio "^firmware dropped"
+await drop.stick "connection closed before its first byte"
+unchanged drop
+stop
+
+SIM_HELLO_SECONDS=2 round stall "$a" aaaa111 stall-hello
+await stall.studio "^hello .* -> stalled$"
+await stall.stick "hello's answer didn't come whole"
+await stall.studio "^hello firmware aaaa111 trusted 1 wifi saved image $A rejected - -> ok$"
+stop
+
+SIM_REJECT_UPDATES=1 round rejected "$b" bbbb222
+await rejected.studio "^got [0-9a-f]{64}$"
+await rejected.stick "crashed on its trial"
+await rejected.studio "^hello firmware aaaa111 trusted 1 wifi saved image $A rejected $B aborted panic -> ok$"
+in_order rejected.studio "^got " "rejected $B"
+expect_state "firmware aaaa111 trusted 1 wifi saved image $A rejected $B aborted panic"
+stop
+
+# The new image starts on trial and the power goes before it has been online 5 s: the program is killed as the stick
+# loses power, and started again as a switched-on stick.
+round power-cut "$c" cccc333
+await power-cut.studio "^got [0-9a-f]{64}$"
+await power-cut.stick "restarted"
+kill -KILL "$stick"
+wait "$stick" 2>/dev/null || true
+"$PLATFORMIO_BUILD_DIR/sim/program" >"$tmp/power-cut-on.stick" 2>&1 &
+stick=$!
+pids+=($stick)
+await power-cut-on.stick "the version on trial wasn't kept"
+await power-cut.studio "^hello firmware aaaa111 trusted 1 wifi saved image $A rejected $C aborted power-on -> ok$"
+! grep -q "^hello firmware cccc333 trusted 1" "$tmp/power-cut.studio" || fail "the image was kept before the power went"
+expect_state "firmware aaaa111 trusted 1 wifi saved image $A rejected $C aborted power-on"
+stop
+
+if grep -qF "$token" "$tmp"/*.stick; then fail "the token is in the stick's log"; fi
+echo "link-check: the pretend stick updated, turned away a wrong SHA-256 and a dropped download, outlasted a stalled hello, and went back from a crashed image and a power cut, saying why"

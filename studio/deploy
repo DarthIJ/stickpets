@@ -1,0 +1,135 @@
+#!/bin/bash
+# Build or restart Bunny Studio, keeping the family's home volume. Back it up before deploying.
+#   STUDIO_HOST=local studio/deploy             build and start with this computer's Docker
+#   STUDIO_HOST=user@studio.local studio/deploy build   stage bunny-studio:next on another computer
+#   STUDIO_HOST=user@studio.local studio/deploy up      start the staged image and settings
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+[ -n "${STUDIO_HOST:-}" ] || { echo 'deploy: set STUDIO_HOST to local or an SSH destination' >&2; exit 2; }
+step=${1:-all}
+case $step in all|build|up) ;; *) echo "usage: $0 [build|up]" >&2; exit 2 ;; esac
+pin=${ULTIMATE_PIN:-$(cat "$here/ULTIMATE_PIN")}
+[[ $pin =~ ^[0-9a-f]{40}$ ]] || { echo 'deploy: ULTIMATE_PIN must be a full commit' >&2; exit 2; }
+
+at_host() {
+  local command='set -e
+    owned() {
+      test -d "$1" && test ! -L "$1" && test -f "$1/.stickpets-deploy" && test ! -L "$1/.stickpets-deploy"
+    }
+    replaceable() {
+      if { test -e "$1" || test -L "$1"; } && ! owned "$1"; then
+        printf "deploy: refusing to replace %s: not marked as a StickPets deploy directory. Inspect it and move it aside.\n" "$1" >&2
+        exit 1
+      fi
+    }
+    remove_deploy_dir() {
+      replaceable "$1"
+      rm -rf -- "$1"
+    }
+  '
+  command+="$1"
+  if [ "$STUDIO_HOST" = local ]; then bash -c "$command"; else ssh -- "$STUDIO_HOST" "$command"; fi
+}
+
+if [ "$step" != up ]; then
+  # The file belongs to the person running deploy. Explicit environment values take precedence.
+  if [ -f "$here/.env" ]; then
+    given=$(for key in STUDIO_ORIGINS STUDIO_PORT STUDIO_PET STUDIO_LANGUAGE STUDIO_PIO_DIR STUDIO_PIO_PREFETCH \
+      STUDIO_PROVIDER STUDIO_DEFAULT_MODEL STUDIO_FAST_MODEL; do
+      declare -p "$key" 2>/dev/null || true
+    done)
+    source "$here/.env"
+    eval "$given"
+  fi
+  [ -n "${STUDIO_ORIGINS:-}" ] || { echo 'deploy: set STUDIO_ORIGINS in studio/.env (for example http://localhost:4800)' >&2; exit 2; }
+  port=${STUDIO_PORT:-4800}
+  [[ $port =~ ^[1-9][0-9]{0,4}$ ]] && ((port <= 65533)) || { echo 'deploy: STUDIO_PORT must be a port between 1 and 65533' >&2; exit 2; }
+  prefetch=${STUDIO_PIO_PREFETCH:-1}
+  [[ $prefetch = 0 || $prefetch = 1 ]] || { echo 'deploy: STUDIO_PIO_PREFETCH must be 0 or 1' >&2; exit 2; }
+  provider=${STUDIO_PROVIDER:-proxy}
+  if [ -n "${STUDIO_MODELS:-}" ] && { [ -z "${STUDIO_DEFAULT_MODEL:-}" ] || [ -z "${STUDIO_FAST_MODEL:-}" ]; }; then
+    echo 'deploy: STUDIO_MODELS needs STUDIO_DEFAULT_MODEL and STUDIO_FAST_MODEL' >&2; exit 2
+  fi
+
+  models=''
+  if [ -n "${STUDIO_MODELS:-}" ]; then
+    models=$(STUDIO_MODELS=$STUDIO_MODELS node -e '
+      try {
+        const value = JSON.parse(process.env.STUDIO_MODELS)
+        if (!value || Array.isArray(value) || typeof value !== "object") throw new Error()
+        process.stdout.write(JSON.stringify(value))
+      } catch { console.error("deploy: STUDIO_MODELS must be a Pi provider JSON object"); process.exit(2) }
+    ')
+  fi
+
+  build=$(mktemp -d)
+  trap 'rm -rf "$build"' EXIT
+  cp "$here/compose.yaml" "$build/"
+  printf '%s\n' .env studio.env .stickpets-deploy >"$build/.dockerignore" # deploy files stay out of the image
+  printf 'STUDIO_ORIGINS=%s\nSTUDIO_PORT=%s\nSTUDIO_SIM_PORT=%s\nSTUDIO_DOOR_PORT=%s\nSTUDIO_PET=%s\nSTUDIO_LANGUAGE=%s\nSTUDIO_PIO_DIR=%s\nSTUDIO_PIO_PREFETCH=%s\n' \
+    "$STUDIO_ORIGINS" "$port" "$((port + 1))" "$((port + 2))" "${STUDIO_PET:-starter}" "${STUDIO_LANGUAGE:-en}" \
+    "${STUDIO_PIO_DIR:-/opt/platformio}" "$prefetch" >"$build/.env"
+  # Base64 keeps Compose from interpreting anything in the provider JSON or keys.
+  (umask 077
+   printf 'STUDIO_MODELS_BASE64=%s\nSTUDIO_PROVIDER=%s\nSTUDIO_DEFAULT_MODEL=%s\nSTUDIO_FAST_MODEL=%s\n' \
+     "$(printf '%s' "$models" | base64 | tr -d '\n')" "$provider" "${STUDIO_DEFAULT_MODEL:-}" "${STUDIO_FAST_MODEL:-}"
+   ota=${OTA_PASSWORD:-} web=''
+   if [ "${DRY_RUN:-0}" != 1 ]; then
+     ota=${ota:-$(ultimate-secret OTA_PASSWORD 2>/dev/null || true)}
+     web=$(ultimate-secret PARALLEL_API_KEY 2>/dev/null || true)
+   fi
+   printf 'STUDIO_OTA_PASSWORD_BASE64=%s\nSTUDIO_PARALLEL_BASE64=%s\n' \
+     "$(printf '%s' "$ota" | base64 | tr -d '\n')" "$(printf '%s' "$web" | base64 | tr -d '\n')"
+   for agent in ultimate coordinator; do
+     if [ -n "${STUDIO_AGENT_OVERLAYS:-}" ] && [ -f "$STUDIO_AGENT_OVERLAYS/$agent.md" ]; then
+       printf 'STUDIO_AGENT_%s_BASE64=%s\n' "$agent" "$(base64 <"$STUDIO_AGENT_OVERLAYS/$agent.md" | tr -d '\n')"
+     fi
+   done
+   [ -z "${STICK_IP:-}" ] || printf 'STICK_IP=%s\n' "$STICK_IP"
+  ) >"$build/studio.env"
+  chmod 600 "$build/studio.env"
+  if [ "${DRY_RUN:-0}" = 1 ]; then
+    echo "deploy: dry run for $STUDIO_HOST (no Docker or SSH)"
+    cat "$build/.env"
+    sed -E '/^(STUDIO_PROVIDER|STUDIO_DEFAULT_MODEL|STUDIO_FAST_MODEL|STICK_IP)=/!s/=.*/=[redacted]/' "$build/studio.env"
+    exit
+  fi
+  "$here/context" "$build"
+  echo "Ultimate ${pin:0:8}, Studio and toolchain $(git -C "$here/.." rev-parse --short HEAD) → $STUDIO_HOST (bunny-studio:next)"
+  # Unpack alongside the running Studio; only up replaces its files.
+  COPYFILE_DISABLE=1 tar -C "$build" --no-xattrs -czf - . | at_host "
+    next=~/bunny-studio.next
+    remove_deploy_dir \"\$next\"
+    mkdir \"\$next\" && cd \"\$next\"
+    : >.stickpets-deploy
+    tar -xzf -
+    docker build --progress=plain --build-arg ULTIMATE_PIN=$pin --build-arg PIO_PREFETCH=$prefetch -t bunny-studio:next . >build.log 2>&1 \
+      || { tail -30 build.log >&2; exit 1; }
+    echo built: \$(docker image inspect -f '{{.Id}}' bunny-studio:next)"
+fi
+
+if [ "$step" != build ]; then
+  if [ "${DRY_RUN:-0}" = 1 ]; then echo "deploy: dry run for $STUDIO_HOST (no Docker or SSH)"; exit; fi
+  at_host '
+    next=~/bunny-studio.next
+    before=~/bunny-studio.before
+    active=~/bunny-studio
+    replaceable "$next"
+    owned "$next" || { echo "deploy: nothing built; run studio/deploy build" >&2; exit 1; }
+    if [ -e "$active" ] || [ -L "$active" ]; then
+      replaceable "$active" # only a Studio this script started is stopped and moved
+      replaceable "$before" # refuse before stopping the running Studio
+      (cd "$active" && docker compose down)
+      remove_deploy_dir "$before"
+      mv "$active" "$before"
+    fi
+    # An old image may have copied built-ins into the volume. Migrate those copies before they can hide the new ones.
+    if docker volume inspect bunny-studio_home >/dev/null 2>&1 && docker run --rm --entrypoint test bunny-studio -d /opt/studio/user; then
+      docker run --rm -i --network none --entrypoint node -v bunny-studio_home:/home/node bunny-studio - <"$next/studio/migrate" \
+        || { echo "deploy: migrate failed; the Studio stays stopped. Restore its volume backup before starting any image." >&2; exit 1; }
+    fi
+    mv "$next" "$active" && cd "$active"
+    docker tag bunny-studio:next bunny-studio
+    docker compose up -d --no-build
+    docker ps --filter name=^bunny-studio$ --format "{{.Names}} {{.Image}} {{.Status}}"'
+fi

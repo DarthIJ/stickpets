@@ -1,0 +1,122 @@
+#!/bin/bash
+# The simulator as each of two sticks, against a running Studio in this computer's Docker (studio/STICK-LINK.md).
+# Both download and keep the real firmware for their own pet. The home pet then crashes on a trial update and goes back.
+# studio/doctor runs it after studio/link-check. It lands two empty commits in the Studio's copy of the game, so it
+# runs only on the doctor's own container (label stickpets.doctor=$DOCTOR_NAME, default stickpets-doctor).
+#
+#   studio/pretend-stick <port>     the Studio at http://localhost:<port>, its door at <port + 2>
+set -euo pipefail
+port=${1:?usage: studio/pretend-stick <port>}
+doctor=${DOCTOR_NAME:-stickpets-doctor}
+sticks3="$(cd "$(dirname "$0")/../sticks3" && pwd)"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/pretend-stick.XXXXXX")
+stick="" token=""
+chicken_mac=020000000002
+deadline=$((SECONDS + 1200)) # the whole run, including the simulators and the Studio's builds
+# Stops the pretend stick, this script's own child: asked first, then made to.
+stop_stick() {
+  [[ -n $stick ]] || return 0
+  kill -TERM "$stick" 2>/dev/null || true
+  for _ in $(seq 50); do kill -0 "$stick" 2>/dev/null || break; sleep 0.1; done
+  kill -KILL "$stick" 2>/dev/null || true
+  wait "$stick" 2>/dev/null || true
+  stick=""
+}
+trap 'stop_stick; rm -rf "$tmp"' EXIT
+# Output for people: the legacy token, should it be in there, comes out as [token].
+redact() { if [[ -n $token ]]; then sed "s/$token/[token]/g"; else cat; fi; }
+fail() {
+  echo "pretend-stick: $*" >&2
+  tail -n 15 "$tmp"/*.log 2>/dev/null | redact >&2 || true
+  exit 1
+}
+# bounded <seconds> <command…>: the command and all it starts, stopped (TERM, then KILL) after <seconds> or at the
+# run's deadline (sticks3/sim/bounded).
+bounded() {
+  local limit=$1 left=$((deadline - SECONDS))
+  shift
+  ((left > 0)) || fail "not done after $((1200 / 60)) minutes"
+  ((limit < left)) || limit=$left
+  "$sticks3/sim/bounded" "$limit" "$@"
+}
+
+container=$(bounded 30 docker ps -q --filter "publish=$port" --filter "label=stickpets.doctor=$doctor")
+[[ $container =~ ^[0-9a-f]+$ ]] || fail "no container of the doctor's ($doctor) publishes port $port"
+# Asked again by its id: a container that isn't the doctor's is never touched.
+[[ $(bounded 30 docker inspect -f '{{index .Config.Labels "stickpets.doctor"}}' "$container") == "$doctor" ]] ||
+  fail "the container on port $port is not the doctor's $doctor"
+# The token goes to the door over this computer's port: only when that port is this container's, on a Docker that runs
+# here (a remote Docker context could name a doctor elsewhere while a family's Studio has the port here).
+[[ $(bounded 30 docker context inspect -f '{{.Endpoints.docker.Host}}') == unix://* && ${DOCKER_HOST:-unix://} == unix://* ]] ||
+  fail "Docker is not this computer's"
+[[ $(bounded 30 docker port "$container" 4802/tcp) == "127.0.0.1:$((port + 2))" ]] ||
+  fail "port $((port + 2)) is not the door of the doctor's $doctor"
+
+status() {
+  bounded 20 docker exec "$container" curl -sf --max-time 10 -X POST localhost:4747/api/extensions/studio/actions/status \
+    -H origin:http://127.0.0.1:4747 -H content-type:application/json -d '{"args":null}' |
+    node -e 'let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      const stick = JSON.parse(s).result.sticks.find(({ id }) => id === process.argv[1]);
+      console.log(`${stick.state} ${stick.target ?? "-"}`) })' "$1"
+}
+land() {
+  bounded 30 docker exec "$container" git -C /home/node/esp32 commit -q --allow-empty -m "pretend stick: $1"
+  bounded 30 docker exec "$container" git -C /home/node/esp32 rev-parse --short=7 HEAD
+}
+state_line() { curl -sf --max-time 3 "http://127.0.0.1:$stick_port/state" | tail -n 1; }
+# Waits for the Studio's state ($3) and target ($4) for stick $2, and its firmware's /state line to match $5.
+await() {
+  local limit=$1 id=$2 want="$3 $4" line="" now=""
+  for ((i = 0; i < limit / 2; i++)); do
+    ((SECONDS < deadline)) || fail "not done after $((1200 / 60)) minutes: the Studio says '$now', the stick '$line'"
+    now=$(status "$id" || true) line=$(state_line || true)
+    if [[ $now == "$want" && $line =~ $5 ]]; then return; fi
+    sleep 2
+  done
+  fail "after $limit s the Studio says '$now' (not '$want') and the stick '$line'"
+}
+
+# Only My stick has the legacy token from link-check. The chicken stick uses its MAC and pet headers.
+token=$(bounded 30 docker exec "$container" cat /home/node/.studio/secrets/STICK_TOKEN) || fail "My stick isn't paired"
+[[ $token =~ ^[0-9a-f]{32}$ ]] || { token=""; fail "My stick's token isn't valid"; }
+(cd "$sticks3" &&
+  STICK=starter PLATFORMIO_BUILD_DIR=.pio/sticks/starter bounded 600 pio run -e sim -s &&
+  STICK=chicken PLATFORMIO_BUILD_DIR=.pio/sticks/chicken bounded 600 pio run -e sim -s
+) >"$tmp/build.log" 2>&1 || fail "a simulator did not build"
+stick_port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+mkdir -p "$tmp/save-starter" "$tmp/save-chicken"
+run_stick() {
+  local pet=$1 setup=starter secret=$token mac=020000000001
+  shift
+  if [[ $pet == chicken ]]; then setup=chicken; secret=""; mac=$chicken_mac; fi
+  (cd "$sticks3" && SIM_SAVE="$tmp/save-$pet" SIM_PORT=$stick_port SIM_STUDIO_URL="http://127.0.0.1:$((port + 2))" \
+    SIM_STICK_TOKEN="$secret" SIM_STICK_MAC="$mac" exec env SIM_HEADLESS=1 "$@" ".pio/sticks/$setup/sim/program") >>"$tmp/$pet.log" 2>&1 &
+  stick=$!
+}
+# The stick reports the first 8 bytes of the hash appended to the built firmware (the last 32 bytes).
+built_image() {
+  bounded 30 docker exec "$container" bash -o pipefail -c 'tail -c 32 "$1" | od -An -N8 -tx1 | tr -d " \n"' bash "$1"
+}
+
+kept=$(land "a new version for both sticks")
+run_stick starter
+await 300 mine up-to-date "$kept" "^firmware $kept trusted 1 wifi saved image [0-9a-f]{16} rejected -$"
+image=$(state_line | awk '{print $8}')
+[[ $image == "$(built_image "/home/node/bunny/built/$kept.bin")" ]] || fail "My stick downloaded the wrong image"
+echo "pretend-stick: My stick downloaded and kept $kept (starter)"
+stop_stick
+
+run_stick chicken
+await 300 "$chicken_mac" up-to-date "$kept" "^firmware $kept trusted 1 wifi saved image [0-9a-f]{16} rejected -$"
+other=$(state_line | awk '{print $8}')
+[[ $other != "$image" && $other == "$(built_image "/home/node/bunny/sticks/$chicken_mac/built/$kept.bin")" ]] || fail "Chicken stick downloaded the wrong image"
+echo "pretend-stick: Chicken stick downloaded and kept $kept (chicken)"
+stop_stick
+
+broken=$(land "a version that crashes on the stick")
+run_stick starter SIM_REJECT_UPDATES=1
+await 300 mine rolled-back "$broken" "^firmware $kept trusted 1 wifi saved image $image rejected [0-9a-f]{16} aborted panic$"
+stop_stick
+grep -q "crashed on its trial" "$tmp/starter.log" || fail "the stick never tried $broken"
+if grep -qF "$token" "$tmp/starter.log" "$tmp/chicken.log"; then fail "the legacy token is in a stick's log"; fi
+echo "pretend-stick: $broken crashed on its trial, My stick went back to $kept, and the Studio says so"

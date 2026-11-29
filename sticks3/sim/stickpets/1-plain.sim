@@ -1,0 +1,24 @@
+# The plain starter (STICK=starter): hatch, name, feed and set a Star Catch best, then switch off.
+usb on
+wait 2s
+shake 12
+press b
+press a
+wait 1s
+press b
+press a
+expect food 95
+press b
+press b
+press a
+press a
+wait 3s
+tilt 0.6
+wait 1s
+tilt -0.6
+wait 1s
+tilt 0
+wait 50s
+expect scene 6 .* best 2
+press a
+expect scene 2 .* name Pebble .* best 2

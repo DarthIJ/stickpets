@@ -1,0 +1,11 @@
+#!/bin/bash
+# Builds the firmware for the real StickS3 without flashing it. For rollback (core/net.h), the firmware must link
+# its own verifyRollbackLater, not the Arduino core's weak one.
+set -euo pipefail
+cd "$(dirname "$0")"
+export STICK="${STICK:-starter}"  # the stick's setup file (stick.py)
+export PLATFORMIO_BUILD_DIR=".pio/sticks/$(basename "$STICK" .json)${STICK_LANGUAGE:+.$STICK_LANGUAGE}"  # firmware.bin is in its sticks3/
+pio run -e sticks3 -s
+nm "$PLATFORMIO_BUILD_DIR/sticks3/firmware.elf" | grep ' T verifyRollbackLater$' >/dev/null || # not -q: nm must not die of SIGPIPE
+  { echo "device-check: the firmware links the Arduino core's verifyRollbackLater, so it can't roll back" >&2; exit 1; }
+echo "device-check ($STICK): firmware links its own verifyRollbackLater"

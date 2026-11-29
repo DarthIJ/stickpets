@@ -1,0 +1,28 @@
+#!/bin/bash
+# A sketch of the core-edit check: lists the files a family changed outside family/ since the upstream version it
+# follows, committed or not. It only warns: changing anything is allowed, it just makes the next update harder.
+#
+#   ./core-edit-check                 against $STICKPETS_UPSTREAM (default origin/main)
+#   ./core-edit-check stickpets/v0.1  against a tag or commit
+set -euo pipefail
+cd "$(dirname "$0")"
+upstream="${1:-${STICKPETS_UPSTREAM:-origin/main}}"
+if ! base=$(git merge-base HEAD "$upstream" 2>/dev/null); then
+  echo "core-edit-check: no '$upstream' to compare with; pass the upstream tag or commit you follow" >&2
+  exit 0
+fi
+# Everything upstream ships: sticks3/ except family/, which upstream never touches.
+changed=$( { git diff --relative --name-only "$base" -- . ':!family/'; git ls-files --others --exclude-standard -- . ':!family/'; } \
+  | sort -u)
+if [ -z "$changed" ]; then
+  echo "core-edit-check: nothing changed outside family/ since $upstream"
+  exit 0
+fi
+echo "core-edit-check: these files are upstream's, changed here since $upstream:"
+sed 's/^/  /' <<<"$changed"
+cat <<'EOF'
+That's allowed, but an update may clash with them. Two ways out:
+  - move the change into an extension in family/extensions/ (or copy an upstream extension there and change the copy);
+  - or, if it helps every family, send it upstream as a pull request.
+EOF
+exit 0

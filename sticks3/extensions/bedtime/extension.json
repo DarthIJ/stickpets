@@ -1,0 +1,7 @@
+{
+  "name": "bedtime",
+  "version": "0.1.0",
+  "kinds": ["feature"],
+  "records": ["bedtime"],
+  "checkStick": "starter-demo"
+}

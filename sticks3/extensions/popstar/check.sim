@@ -1,0 +1,118 @@
+# Hatch and name the songbird, try its five care actions, then play a full set.
+usb on
+wait 330ms
+expect scene 0 .* stage Encore Egg .* mood Unhatched
+shot egg.png
+shake 12
+expect scene 1 .* stage Chick name Pip naming 1
+press b
+expect stage Chick name Tempo naming 1
+press a
+expect scene 2 .* stage Chick name Tempo naming 0 .* voice 78 fans 60 snacks 70 style 65
+shot home.png
+
+# Snack is first in the menu. The next rows are Practise, Perform, Dress up and Rest.
+press b
+press a
+expect snacks 100
+press b
+press b
+press a
+expect voice 100
+press b
+press b
+press b
+press a
+expect voice 82 fans 92 snacks 95
+press b
+press b
+press b
+press b
+press a
+expect style 100 outfit Bow tie
+press b
+press b
+press b
+press b
+press b
+press a
+expect mood Dreaming of beats voice 100 .* asleep 1
+press a
+expect asleep 0
+
+# Play -> Sing it back. Hum the current note in all four rounds.
+press b
+press b
+press b
+press b
+press b
+press b
+press a
+expect scene 3 menu 0 choice 0
+press a
+expect scene 4 .* game Sing it back .* mic off
+wait 3.4s
+expect scene 5 .* game Sing it back score 0 mic on
+hum right
+wait 300ms
+shot game1.png
+wait 19s
+hum off
+expect scene 6 .* stars 4 bestSing 4 bestRhythm 0 game Sing it back score 4 mic off
+press a
+
+# Play -> Rhythm Tap. The original chart is A B A A B A B B, 950 ms between beats.
+press b
+press b
+press b
+press b
+press b
+press b
+press a
+press b
+expect scene 3 menu 0 choice 1
+press a
+expect scene 4 .* game Rhythm Tap
+wait 3.3s
+expect scene 5 .* game Rhythm Tap score 0 mic off
+shot game2.png
+press a
+wait 510ms
+press b
+wait 510ms
+press a
+wait 510ms
+press a
+wait 510ms
+press b
+wait 510ms
+press a
+wait 510ms
+press b
+wait 510ms
+press b
+wait 1.6s
+expect scene 6 .* stars 8 bestSing 4 bestRhythm 8 game Rhythm Tap score 8 mic off
+press a
+
+# Life goes on away from the stick. Come back to an adult Busker and help it recover.
+clock +3d
+wait 330ms
+expect scene 2 .* stage Busker name Tempo .* outfit Bow tie .* stars 8
+press b
+press a
+press b
+press a
+expect snacks 76
+clock +7h
+wait 3s
+expect stage Busker name Tempo naming 0 mood Voice needs rest .* bestSing 4 bestRhythm 8
+shot adult.png
+
+# The style and both bests are part of the popstar save, not just scene state.
+power
+wait 1s
+power
+wait 2s
+expect scene 2 .* stage Busker name Tempo .* outfit Bow tie asleep 0 stars 8 bestSing 4 bestRhythm 8
+state

@@ -1,0 +1,40 @@
+#!/bin/bash
+# The StickS3 simulator: builds it, then runs the game (see "Simulator" in ../README.md).
+#
+#   sim/run                    in a window; the pet is kept in sim/save/
+#   sim/run play.sim           a script, headless and in game time, from a new egg; screenshots go to sim/out/
+#   sim/run -e 'press a; shot home.png'   the same, written inline
+#   sim/run --show play.sim    a script in the window, in real time
+#   sim/run --serve            headless and plugged in, for curl at http://localhost:8133 (/screen.bmp, /state, /press?key=a ...)
+#
+# STICK picks the stick's setup file (family/sticks/<STICK>.json or sticks/<STICK>.json, or a path), defaulting to
+# starter. SIM_SAVE, SIM_OUT and SIM_PORT change the save folder, screenshot folder and port.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export STICK="${STICK:-starter}"
+# Each stick builds in its own folder, so switching sticks doesn't rebuild everything: .pio/sticks/<stick>/sim/.
+# STICK_LANGUAGE=es builds it in another language (stick.py), in .pio/sticks/<stick>.es/.
+name=$(basename "$STICK" .json)${STICK_LANGUAGE:+.$STICK_LANGUAGE}
+export PLATFORMIO_BUILD_DIR=".pio/sticks/$name"
+pio run -e sim -s
+
+export SIM_HEADLESS=0
+script=""
+case "${1:-}" in
+  "") ;;
+  --serve) SIM_HEADLESS=1 ;;
+  --show) script="$2" ;;
+  -e) SIM_HEADLESS=1; script="$(mktemp "${TMPDIR:-/tmp}/sticks3-sim.XXXXXX")"; tr ';' '\n' <<<"$2" >"$script" ;;
+  *) SIM_HEADLESS=1; script="$1" ;;
+esac
+
+if [ -n "$script" ]; then
+  export SIM_SCRIPT="$(cd "$(dirname "$script")" && pwd)/$(basename "$script")"
+  export SIM_SAVE="${SIM_SAVE:-$(mktemp -d "${TMPDIR:-/tmp}/sticks3-save.XXXXXX")}"
+  export SIM_OUT="${SIM_OUT:-sim/out}"
+  mkdir -p "$SIM_OUT"
+else
+  export SIM_SAVE="${SIM_SAVE:-sim/save}" SIM_PORT="${SIM_PORT:-8133}"
+fi
+mkdir -p "$SIM_SAVE"
+exec "$PLATFORMIO_BUILD_DIR/sim/program"

@@ -1,0 +1,280 @@
+#!/usr/bin/env node
+// Plays the stick against the doctor's Studio in this computer's Docker, as studio/STICK-LINK.md has it: pairs it,
+// says hello until it is offered the family’s game, and checks the offer's life: a download cut short or never followed by
+// `got` is no try, and an image turned down before its `got` ends the offer and is never offered again. Then a new
+// version lands, and is downloaded, checked by its SHA-256, got (a try, once: the offer ends), run on trial and kept.
+// The original token and the chicken MAC pick separate images and screens. The legacy token stays out of action results
+// and logs. Only on a fresh container labelled stickpets.doctor=$DOCTOR_NAME (default stickpets-doctor).
+//
+//   studio/link-check <port>     the Studio at http://localhost:<port>, its door at <port + 2>
+import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+
+const port = Number(process.argv[2])
+if (!port) {
+  console.error('usage: studio/link-check <port>')
+  process.exit(2)
+}
+const doctor = process.env.DOCTOR_NAME || 'stickpets-doctor'
+const door = `http://127.0.0.1:${port + 2}`
+const fail = (why) => {
+  console.error(`link-check: ${why}`)
+  process.exit(1)
+}
+const expect = (ok, why) => ok || fail(why)
+// Everything is bounded: each request and command, and the whole run (two builds of the family’s game included).
+setTimeout(() => fail('not done after 12 minutes'), 12 * 60_000).unref()
+const signal = (ms = 20_000) => AbortSignal.timeout(ms)
+const docker = (...args) =>
+  execFileSync('docker', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
+const container = docker('ps', '-q', '--filter', `publish=${port}`, '--filter', `label=stickpets.doctor=${doctor}`).trim()
+expect(/^\w+$/.test(container), `no container of the doctor's (${doctor}) publishes port ${port}`)
+// Asked again by its id: a container that isn't the doctor's is never touched.
+const label = docker('inspect', '-f', '{{index .Config.Labels "stickpets.doctor"}}', container).trim()
+expect(label === doctor, `the container on port ${port} is not the doctor's ${doctor}`)
+const inside = (...command) => docker('exec', container, ...command)
+// The stick's token goes to the door over this computer's port: only when that port is this container's, on a Docker
+// that runs here (a remote Docker context could name a doctor elsewhere while a family's Studio has the port here).
+const host = docker('context', 'inspect', '-f', '{{.Endpoints.docker.Host}}').trim()
+expect(host.startsWith('unix://') && (process.env.DOCKER_HOST ?? 'unix://').startsWith('unix://'), "Docker is not this computer's")
+for (const [inner, outer] of [['4800', port], ['4802', port + 2]])
+  expect(docker('port', container, `${inner}/tcp`).trim() === `127.0.0.1:${outer}`, `port ${outer} is not the doctor's ${doctor}`)
+const journal = () => JSON.parse(inside('cat', '/home/node/bunny/stick.json'))
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+// The studio extension's actions, called inside the container checked above (never through a port, which another
+// Studio could hold); every answer is kept, to look for the token in.
+const answers = []
+async function action(name, args = null) {
+  let text
+  try {
+    text = inside('curl', '-sf', '--max-time', '20', '-X', 'POST', `localhost:4747/api/extensions/studio/actions/${name}`,
+      '-H', 'origin:http://127.0.0.1:4747', '-H', 'content-type:application/json', '-d', JSON.stringify({ args }))
+  } catch {
+    fail(`the ${name} action failed`)
+  }
+  answers.push(text)
+  return JSON.parse(text).result
+}
+const state = async (id = 'mine') => (await action('status')).sticks.find((stick) => stick.id === id)?.state
+const expectState = async (want, after, id = 'mine') => {
+  const now = await state(id)
+  expect(now === want, `after ${after} ${id} is ${now}, not ${want}`)
+}
+
+// The stick's side of the door.
+let token
+const call = async (path, { method = 'GET', body, type, as = token, mac, pet } = {}) => {
+  const headers = {
+    ...(as && { authorization: `Bearer ${as}` }), ...(type && { 'content-type': type }),
+    ...(mac && { 'x-stick': mac }), ...(pet && { 'x-stick-pet': pet }),
+  }
+  const response = await fetch(`${door}${path}`, { method, body, headers, signal: signal(60_000) })
+  return { status: response.status, body: Buffer.from(await response.arrayBuffer()) }
+}
+const OLD = '0123456789abcdef' // the image it runs before the update
+const stateText = ({ firmware = 'abc1234', trusted = 1, image = OLD, rejected = '-', name = 'Pip' } = {}) =>
+  `scene 1 menu 0 choice 0 stage Kid name ${name} mood Well food 80 fun 70 energy 90\nfirmware ${firmware} trusted ${trusted} wifi saved image ${image} rejected ${rejected}\n`
+const hello = async (said, identity) => {
+  const { status, body } = await call('/hello', { method: 'POST', body: stateText(said), type: 'text/plain', ...identity })
+  return status === 200 ? body.toString() : `${status}`
+}
+// Says hello until the Studio offers `commit` (it builds it meanwhile), and answers the offer.
+async function offered(commit, said = {}, identity, id = 'mine') {
+  let answer
+  while ((answer = await hello(said, identity)) === 'ok\n') await sleep(3000)
+  const offer = answer.match(/^update ([0-9a-f]{64}) (\d+) (\w+)\n$/)
+  expect(offer, `no update offered to ${id}, its state is ${await state(id)}`)
+  expect(offer[3] === commit, `offered ${offer[3]}, not the family’s game's ${commit}`)
+  await expectState('sending', `the offer of ${commit}`, id)
+  return { line: answer, sha256: offer[1], bytes: Number(offer[2]) }
+}
+// The whole image on offer, checked as the stick checks it; its digest as /state names it.
+async function download({ sha256, bytes }, identity) {
+  const image = await call(`/firmware/${sha256}`, identity)
+  expect(image.status === 200 && image.body.length === bytes, `the download: ${image.status}, ${image.body.length} bytes`)
+  expect(createHash('sha256').update(image.body).digest('hex') === sha256, 'the image does not match its SHA-256')
+  return image.body.subarray(-32, -24).toString('hex')
+}
+const got = async (sha256) => (await call(`/got/${sha256}`, { method: 'POST' })).status
+const served = async (sha256, identity, query = '') => (await call(`/firmware/${sha256}${query}`, identity)).status
+const builtSha = (dir, setup) => inside('sha256sum', `/home/node/bunny/${dir}firmware/sticks3/.pio/sticks/${setup}/sticks3/firmware.bin`).split(' ')[0]
+const head = () => inside('git', '-C', '/home/node/esp32', 'rev-parse', '--short=7', 'HEAD').trim()
+const land = (what) => inside('git', '-C', '/home/node/esp32', 'commit', '-q', '--allow-empty', '-m', `link-check: ${what}`)
+
+// A 135×240 screen, as the stick's /screen.bmp: 24-bit, bottom-up rows padded to 4 bytes.
+function screen(width = 135, height = 240) {
+  const row = (width * 3 + 3) & ~3
+  const bmp = Buffer.alloc(54 + row * height)
+  bmp.write('BM', 0, 'latin1')
+  bmp.writeUInt32LE(bmp.length, 2)
+  bmp.writeUInt32LE(54, 10)
+  bmp.writeUInt32LE(40, 14)
+  bmp.writeInt32LE(width, 18)
+  bmp.writeInt32LE(height, 22)
+  bmp.writeUInt16LE(1, 26)
+  bmp.writeUInt16LE(24, 28)
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const at = 54 + (height - 1 - y) * row + x * 3
+      const ring = Math.hypot(x - width / 2, y - height / 2) % 40 < 20
+      bmp.set(ring ? [200, 120, 255] : [90, 40, 60], at) // blue, green, red
+    }
+  return bmp
+}
+
+// Pairing: a fresh token, kept in the container.
+const mine = await action('pair')
+const url = `http://localhost:${port + 2}`
+const TOKEN = '/home/node/.studio/secrets/STICK_TOKEN'
+expect(mine.url === url, 'pair did not name My stick’s door')
+token = inside('cat', TOKEN).trim()
+expect(/^[0-9a-f]{32}$/.test(token), 'the token is not 32 hex digits')
+expect(inside('stat', '-c', '%a', TOKEN).trim() === '600', 'the token file is not 0600')
+await expectState('off', 'pairing')
+expect((await call('/state')).status === 404 && (await call('/screen.bmp')).status === 404, 'a state or screen before any hello')
+
+// A request with neither a valid legacy token nor a MAC is not a stick.
+const WRONG = 'f'.repeat(32)
+expect((await hello({}, { as: WRONG })) === '400', 'a wrong token with no MAC was let in')
+expect((await hello({}, { as: '' })) === '400', 'a hello with neither token nor MAC was let in')
+expect((await call(`/firmware/${'0'.repeat(64)}`, { as: '' })).status === 400, 'a download without a stick identity')
+expect((await call(`/got/${'0'.repeat(64)}`, { method: 'POST', as: '' })).status === 400, 'a got without a stick identity')
+
+// the family’s game, offered once built (the first build takes about half a minute).
+const first = head()
+const a = await offered(first)
+expect((await served('0'.repeat(64))) === 404, 'another image was served')
+expect((await got('0'.repeat(64))) === 404, 'a got for another image')
+expect(a.sha256 === builtSha('', 'starter'), 'My stick did not get the starter setup image')
+
+// The legacy token still wins when its updated firmware starts sending a MAC and pet.
+const MINE_MAC = '020000000001'
+expect((await hello({}, { mac: MINE_MAC, pet: 'starter' })) === a.line, 'the legacy token with headers did not select My stick')
+const CHICKEN_MAC = '020000000002'
+const chicken = { as: '', mac: CHICKEN_MAC, pet: 'chicken' }
+const chickenSaid = { name: 'Chicken stick' }
+expect((await hello(chickenSaid, { as: '', mac: CHICKEN_MAC })) === '400', 'a hello without a pet was let in on the chicken MAC')
+expect((await hello(chickenSaid, { ...chicken, pet: 'no-such-pet' })) === '403', 'a hello for a pet without a setup was let in')
+expect((await action('status')).sticks.length === 1, 'a stick was registered without a valid hello')
+const own = await offered(first, chickenSaid, chicken, CHICKEN_MAC)
+expect(own.sha256 === builtSha(`sticks/${CHICKEN_MAC}/`, 'chicken') && own.sha256 !== a.sha256, 'the chicken stick did not get its setup image')
+await download(own, chicken)
+expect((await hello(chickenSaid, { ...chicken, as: WRONG })) === own.line, 'a stale token overrode the chicken MAC')
+expect((await hello({})) === a.line && (await served(a.sha256)) === 200, 'registering the chicken stick interrupted the original stick')
+expect((await served(a.sha256, chicken, '?stick=mine')) === 404, 'the chicken MAC downloaded the starter image')
+expect((await served(own.sha256, { as: token }, `?stick=${CHICKEN_MAC}`)) === 404, 'My stick’s token downloaded the chicken image')
+const wrongPet = { ...chicken, pet: 'starter' }
+expect((await served(own.sha256, wrongPet)) === 404, 'a download with the wrong pet got an image')
+expect((await hello({}, wrongPet)) === 'ok\n', 'the chicken MAC naming starter got an update')
+await expectState('wrong-pet', 'a starter hello', CHICKEN_MAC)
+expect((await served(own.sha256, chicken)) === 404, 'a wrong-pet hello did not end the offer')
+expect((await hello({})) === a.line, 'the wrong-pet hello changed My stick’s offer')
+const practice = await action('status')
+expect(practice.pet === 'starter' && practice.stick.send.commit === first, 'Play did not mark the starter version')
+const refused = await action('send', { stick: CHICKEN_MAC, commit: first })
+expect(!refused.sent && refused.why === "This is a starter version, and Chicken stick has a chicken", 'Play did not refuse the starter version for the chicken stick')
+
+// A download cut short is no try: still sending, and offered again at once (no 3-minute wait).
+const cut = new AbortController()
+const partial = await fetch(`${door}/firmware/${a.sha256}`, {
+  headers: { authorization: `Bearer ${token}` },
+  signal: AbortSignal.any([cut.signal, signal(60_000)]),
+})
+const reader = partial.body.getReader()
+for (let read = 0; read < 64 << 10; ) read += (await reader.read()).value?.length ?? Infinity
+cut.abort()
+await sleep(500)
+await expectState('sending', 'a download cut short')
+expect((await hello({})) === a.line, 'not offered again at once after a download cut short')
+// Nor is a whole download without its got.
+const digestA = await download(a)
+await expectState('sending', 'a download without got')
+expect(journal().attempt === undefined, 'a download without got counted as a try')
+expect((await hello({})) === a.line, 'not offered again at once after a download without got')
+
+// Turned down by its bootloader before any got: rolled back, the offer ends, and it is never offered again.
+expect((await hello({ rejected: digestA })) === 'ok\n', 'an offer of the image it turned down')
+await expectState('rolled-back', 'a hello that turned it down')
+expect((await served(a.sha256)) === 404, 'the image it turned down is still served')
+expect((await got(a.sha256)) === 404, 'a got for the image it turned down')
+expect((await hello({ rejected: digestA })) === 'ok\n', 'the image it turned down offered again')
+
+// A new version lands: offered, downloaded and got, which is a try, once, and ends the offer.
+land('a new version')
+const second = head()
+const b = await offered(second, { rejected: digestA })
+const digestB = await download(b)
+expect((await got(b.sha256)) === 204, 'got was not taken')
+expect((await got(b.sha256)) === 404, 'a second got for the same offer')
+expect((await served(b.sha256)) === 404, 'the image is still served after its got')
+await expectState('checking', 'got')
+const tries = journal().attempt
+expect(tries?.target === second && tries.tries === 1, `got counted ${JSON.stringify(tries)}`)
+
+// Settling: restarting onto it (the old version still answers), on trial, then kept; nothing offered meanwhile.
+expect((await hello({ rejected: digestA })) === 'ok\n', 'an offer while the last one settles')
+await expectState('checking', 'a hello while it settles')
+expect((await served(b.sha256)) === 404, 'the image is served while it settles')
+expect((await hello({ firmware: second, trusted: 0, image: digestB, rejected: digestA })) === 'ok\n', 'an offer over a version on trial')
+await expectState('checking', 'a hello on trial')
+const kept = { firmware: second, image: digestB, rejected: digestA }
+expect((await hello(kept)) === 'ok\n', 'an offer once it was kept')
+await expectState('up-to-date', 'a hello that kept it')
+expect(journal().attempt === undefined, 'the try was not settled when it was kept')
+
+// The target moves on while an image is downloading: its got is turned away (no longer on offer), the stick installs
+// it anyway, and it is turned down. That image is remembered as turned down by itself, so when the family’s game goes back to
+// that commit it is not offered again.
+land('a version superseded while it downloads')
+const third = head()
+const c = await offered(third, kept)
+const digestC = await download(c)
+land('the version after it')
+const fourth = head()
+await hello(kept) // the Studio hears of the new target (and may offer it, once built)
+expect((await got(c.sha256)) === 404, 'a got for an offer superseded meanwhile')
+const back = { ...kept, rejected: digestC }
+await hello(back)
+expect(journal().rejected?.includes(digestC), 'the image turned down after its offer ended is not remembered')
+inside('git', '-C', '/home/node/esp32', 'reset', '-q', '--hard', third)
+expect((await hello(back)) === 'ok\n', 'the image turned down offered again under its commit')
+await expectState('rolled-back', `the family’s game back at ${third}, whose image the stick turned down`)
+inside('git', '-C', '/home/node/esp32', 'reset', '-q', '--hard', fourth)
+
+// Its screen, as Play's My stick shows it, and its last state, as her agents read it: no token needed.
+const sent = screen()
+expect((await call('/screen', { method: 'PUT', body: sent, type: 'image/bmp' })).status === 204, 'the screen was not taken')
+const shown = await call('/screen.bmp', { as: '' })
+expect(shown.status === 200 && shown.body.equals(sent), 'the screen shown is not the one sent')
+const big = Buffer.concat([sent, Buffer.alloc(256 << 10)])
+expect((await call('/screen', { method: 'PUT', body: big, type: 'image/bmp' })).status === 413, 'a screen over 256 KB')
+expect((await call('/screen', { method: 'PUT', body: 'not a picture', type: 'image/bmp' })).status === 400, 'a screen that is no BMP')
+const long = `${stateText()}${'x'.repeat(5000)}`
+expect((await call('/hello', { method: 'POST', body: long, type: 'text/plain' })).status === 413, 'a hello over 4 KB')
+const last = (await call('/state', { as: '' })).body.toString()
+expect(/^seen \d+\n/.test(last) && last.endsWith(stateText(back)), 'GET /state is not My stick’s last hello')
+await hello(chickenSaid, chicken)
+const other = screen(135, 238)
+expect((await call('/screen', { method: 'PUT', body: other, type: 'image/bmp', ...chicken })).status === 204, 'the chicken stick’s screen was not taken')
+expect((await call(`/screen.bmp?stick=${CHICKEN_MAC}`, { as: '' })).body.equals(other), 'the chicken stick’s screen is not the one it sent')
+expect((await call('/screen.bmp', { as: '' })).body.equals(sent), 'the chicken stick’s screen replaced My stick’s screen')
+expect((await call(`/state?stick=${CHICKEN_MAC}`, { as: '' })).body.toString().endsWith(stateText(chickenSaid)), 'the door did not show the chicken stick’s last hello')
+const status = await action('status')
+expect(status.stick.state === status.sticks[0].state && status.sticks[0].mac === MINE_MAC && status.sticks[1].id === CHICKEN_MAC && status.sticks[1].seen >= 0,
+  'status did not include both sticks with their MACs')
+const stored = JSON.parse(inside('cat', '/home/node/bunny/sticks.json')).find(({ id }) => id === CHICKEN_MAC)
+expect(stored?.pet === 'chicken' && stored.petName === chickenSaid.name && stored.firmware === 'abc1234' && stored.seen > 0,
+  'the chicken stick’s pet, name, firmware or last-seen time was not saved')
+
+// The legacy token stays in its file.
+const containsToken = (text) => text.includes(token)
+expect(answers.every((text) => !containsToken(text)), 'an action answered a token')
+const logs = spawnSync('docker', ['logs', container], { encoding: 'utf8', timeout: 60_000, maxBuffer: 256 << 20 })
+expect(logs.status === 0, 'could not read the Studio\'s log')
+expect(!containsToken(`${logs.stdout}${logs.stderr}`) && !containsToken(inside('cat', '/home/node/bunny/stick.log', `/home/node/bunny/sticks/${CHICKEN_MAC}/stick.log`)), 'the token is in a log')
+console.log(
+  `link-check: passed (My stick’s legacy token kept working; the chicken stick registered by MAC; starter and chicken images stayed separate; wrong, unknown or missing pet refused on the chicken stick; ` +
+    `${first} offered, a cut and an un-got download no try, turned down and never again; ` +
+    `${second} offered, ${b.bytes} bytes checked, got once, settled, on trial, kept; ${third} superseded mid-download, turned down, never again; token 0600 and in no answer or log)`,
+)

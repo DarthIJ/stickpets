@@ -1,0 +1,11 @@
+# fact-book taken out of the setup file again: the pet, its best and second-game's record still load, and it saves.
+usb on
+wait 2s
+expect scene 2 .* name Pebble .* best 2
+expect second-game best 0 score 0 dress-up hat No hat bedtime nightSleep 0 drowsy 0 \nfirmware
+press b
+press a
+power
+power
+wait 2s
+expect scene 2 .* name Pebble .* best 2

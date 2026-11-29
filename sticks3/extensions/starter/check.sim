@@ -1,0 +1,109 @@
+# Hatch, name, feed, play and rest. The power cycle checks the saved pet and game score.
+usb on
+# A shot reads the last drawn frame; before the first frame it would be black.
+wait 2s
+expect scene 0 .* stage Egg .* mood Unhatched
+shot 01-egg.png
+shake 12
+press b
+expect scene 1 .* stage Sprout name Pebble
+shot 02-name.png
+press a
+wait 1s
+expect scene 2 .* stage Sprout name Pebble mood Happy
+shot 03-home.png
+
+clock +330m
+# Give life a frame to catch up to the new clock before checking /state.
+wait 1s
+expect mood Hungry! food 21 fun 15 energy 42
+shot 04-hungry.png
+press b
+press a
+expect food 51 fun 15
+shot 05-fed.png
+
+press b
+press b
+press a
+expect scene 3 menu 0 choice 0
+press b
+expect scene 3 menu 0 choice 1
+press b
+expect scene 3 menu 0 choice 0
+press a
+expect scene 4
+wait 3s
+tilt 0.6
+wait 1s
+tilt -0.6
+wait 1s
+tilt 0
+wait 1s
+expect scene 5
+shot 06-star-catch.png
+wait 49s
+expect scene 6 .* fun 40 .* best 2
+shot 07-result.png
+
+press a
+press b
+press b
+press b
+press a
+wait 3s
+expect scene 2 .* mood Zzz\.\.\. .* asleep 1
+shot 08-asleep.png
+clock +2h
+wait 2s
+expect energy 90 asleep 1
+power
+power
+wait 2s
+expect scene 2 .* stage Sprout name Pebble .* energy 90 asleep 1 .* best 2
+press a
+expect asleep 0
+clock +1d
+wait 1s
+expect scene 2 .* stage Bloom name Pebble
+state
+
+# Settings' two resets. New egg keeps the stars; on the egg, the same row is a full reset, which asks once more.
+# This scripted Star Catch earns no stars.
+press b
+press b
+press b
+press b
+press a
+expect scene 8
+press b
+press b
+press b
+expect scene 8 menu 0 choice 3
+shot 09-settings.png
+hold a 3500ms
+expect scene 0 .* stage Egg name Puddle .* best 0
+hold b
+expect scene 8
+press b
+press b
+press b
+shot 10-full-reset-row.png
+hold a 3500ms
+expect scene 10
+shot 11-full-reset.png
+# B keeps it.
+press b
+expect scene 8
+press b
+press b
+press b
+hold a 3500ms
+expect scene 10
+press a
+expect scene 0 .* stage Egg name Puddle .* stars 0 best 0
+# Still wiped after the stick is switched off and on.
+power
+power
+wait 2s
+expect scene 0 .* stage Egg .* stars 0 best 0

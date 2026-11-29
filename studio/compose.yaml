@@ -1,0 +1,28 @@
+# Deploy stages this file and its settings together on the Docker host.
+services:
+  studio:
+    build: .
+    image: bunny-studio
+    container_name: bunny-studio
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${STUDIO_PORT:-4800}:4800"  # Studio
+      - "${STUDIO_SIM_PORT:-4801}:4801"  # Play's simulator, Studio port + 1
+      - "${STUDIO_DOOR_PORT:-4802}:4802"  # the stick's door, Studio port + 2
+    env_file: studio.env
+    environment:
+      STUDIO_LANGUAGE: ${STUDIO_LANGUAGE:-en}
+      STUDIO_PET: ${STUDIO_PET:-starter}
+      STUDIO_PORT: ${STUDIO_PORT:-4800}
+      STUDIO_ORIGINS: ${STUDIO_ORIGINS:?set STUDIO_ORIGINS in .env}
+      PLATFORMIO_CORE_DIR: ${STUDIO_PIO_DIR:-/opt/platformio}
+    volumes:
+      - home:/home/node  # the game, conversations and family settings
+    cpus: 4
+    mem_limit: 6g
+    memswap_limit: 6g
+    cpu_shares: 256
+    pids_limit: 2048
+volumes:
+  home:

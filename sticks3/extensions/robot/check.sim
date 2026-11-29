@@ -1,0 +1,126 @@
+# Hatch and name Bolt, care for it, win stars in both games, grow, and reload.
+usb on
+wait 2s
+expect scene 0 .* stage Pod name Pip mood Unhatched
+shot egg.png
+shake 12
+press b
+expect scene 1 .* stage Kit name Bolt
+press a
+wait 1s
+expect scene 2 .* stage Kit name Bolt mood Ready to roll! battery 82 oil 88 fun 80
+shot home.png
+
+clock +12h
+wait 1s
+expect stage Rookie .* mood Can we play\? battery 34 oil 52 fun 20
+# Charge (item 0), Oil (item 1), Shake out bugs (item 2).
+press b
+press a
+expect scene 2 .* battery 100 oil 52 fun 20
+press b
+press b
+press a
+expect scene 2 .* battery 100 oil 100 fun 20
+press b
+press b
+press b
+press a
+expect scene 7 .* fun 20 .* bugs 0
+shake 3
+expect scene 7 .* bugs 3
+shake 3
+expect scene 2 .* mood Ready to roll! battery 100 oil 100 fun 55 .* bugs 6
+
+# Play opens a separate picker. The headless seed starts Beep Sequence with B B B, then B B B A.
+press b
+press b
+press b
+press b
+press a
+expect scene 3 .* choice 0
+press a
+expect scene 4 .* game Beep Sequence
+wait 3.97s
+expect scene 5 .* game Beep Sequence score 0
+shot game1.png
+wait 0.45s
+press b
+press b
+press b
+expect scene 5 .* game Beep Sequence score 1
+wait 2.79s
+press b
+press b
+press b
+press a
+expect scene 5 .* game Beep Sequence score 2
+# Let the next round time out once it finishes showing.
+wait 8s
+expect scene 6 .* fun 80 stars 1 bestBeep 2 bestPath 0 game Beep Sequence score 2
+press a
+
+# Code Path: A rolls, B turns clockwise. Each route gets one battery.
+press b
+press b
+press b
+press b
+press a
+press b
+press a
+expect scene 4 .* game Code Path
+wait 3s
+expect scene 5 .* game Code Path score 0
+press a
+shot game2.png
+press a
+press b
+press a
+wait 1.1s
+expect scene 5 .* game Code Path score 1
+
+press a
+press a
+press b
+press b
+press b
+press a
+press a
+wait 1.1s
+expect scene 5 .* game Code Path score 2
+
+press a
+press b
+press b
+press b
+press a
+press b
+press a
+press a
+press b
+press b
+press b
+press a
+wait 2s
+expect scene 6 .* fun 100 stars 4 bestBeep 2 bestPath 3 game Code Path score 3
+press b
+expect scene 2 menu 0
+# The last menu item also closes the menu without doing a care action.
+press b
+press b
+press b
+press b
+press b
+expect scene 2 menu 1 choice 4
+press a
+expect scene 2 menu 0
+
+clock +12h
+wait 3s
+expect scene 2 .* stage Shiny name Bolt mood Ready to roll! .* stars 4 bestBeep 2 bestPath 3
+shot adult.png
+power
+power
+wait 2s
+expect scene 2 .* stage Shiny name Bolt .* stars 4 bestBeep 2 bestPath 3
+state

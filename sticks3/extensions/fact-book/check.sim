@@ -1,0 +1,37 @@
+# The starter with fact-book: read twice, see a fact and the shelf, and keep the books after a power cycle.
+# The extension's lines in /state come after the pet's line. Run it: STICK=starter-demo sim/run extensions/fact-book/check.sim
+usb on
+wait 2s
+shake 12
+press a
+wait 1s
+expect fact-book books 0
+# Menu: Feed, Play, Read (after Play).
+press b
+press b
+press b
+expect scene 2 menu 1 choice 2
+shot read-row.png
+press a
+wait 1s
+expect scene 100 .* fun 85
+expect fact-book books 1
+shot fact.png
+press a
+wait 1s
+expect scene 2
+press b
+press b
+press b
+press a
+wait 1s
+press a
+wait 1s
+expect scene 2 .* fun 100
+expect fact-book books 2
+shot home.png
+power
+power
+wait 2s
+expect scene 2 .* stage Sprout .* fun 100
+expect fact-book books 2

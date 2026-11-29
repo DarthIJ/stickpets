@@ -1,0 +1,18 @@
+# Fern Hollow
+
+Shake the spotted egg to hatch a baby dinosaur. A pets it and B opens the menu; in the menu B moves on and A picks.
+
+- **Munch ferns** fills Food. **Stomp around** fills Stomp. **Nest nap** fills Cosy and turns the clearing to dusk for a moment. The nap ends on its own; there is no separate wake action.
+- **Dino Roar:** wake five cave echoes with short, soft roars, pausing between sounds. A works quietly without a microphone. The game checks loudness, not notes or how loudly you can yell. In the simulator, T (or `hum right` in a script) supplies a sound.
+- **Volcano Dash:** tilt to catch spotted eggs and dodge rocks. Golden eggs count for three. The round lasts up to 18 seconds, with three hearts. Hold B to leave Volcano Dash or Dino Roar. Finished games fill Stomp a little and can earn stars.
+- The dino grows into a Young dino after 8 hours and an adult after a day. Care so far decides which surprise you get: **Long-neck**, **Spiky** or **Feathered**. All three can play and be cared for after growing up.
+
+From `sticks3/`, `STICK=dinosaur sim/run` plays in a window, and `sim/check dinosaur` replays a full first day and saves five images in `sim/out/dinosaur/`. `STICK=dinosaur ./device-check` builds but does not flash a stick.
+
+## What the kit made easier, and where it didn't
+
+- `MAKE-A-PET.md:7` covers wiring a game and saving its score, but not how to use the mic without a pitch game. `extensions/dragon/games.cpp:74` showed `voice::start/update/stop`, the shared audio-chip handoff, and the separate quiet/active levels so a sustained noise only scores once. Its A fallback keeps microphone failures from bypassing the result (`core/games/play.cpp:59`). I copied that pattern, not the pitch game. [The simulator guide](../../README.md#simulator) describes `hum right` for listening games; the dragon showed how `sim::listeningFor(440)` makes it and the window's T key work in a different mic game. `extensions/dragon/check.sim:42` showed the sound/silence waits for a re-arm test.
+- The starter's `tick` (`extensions/starter/main.cpp:159`) updates age but doesn't save or celebrate on the growth frame. `extensions/dragon/main.cpp:222` showed how to use the old stage from `catchUp` to do both. Its `life.cpp:29` also showed how to reserve form slot zero and order the three selectable adults; `core/life/rules.cpp:95` starts selection at slot one.
+- `extensions/dragon/games.cpp:48` keeps a private timer so nothing is caught on the frame time runs out; Catch's own limit (`seconds`, shown with `secondsLeft()`, `core/games/catch.h:31`) still counts a catch on that last frame. Either is fine for a timed round. `extensions/alien/games.cpp:50` showed why the timer strip draws *after* `Catch::draw`: drops can cover art painted in the background. I kept Catch's timer, clipped the drops out of the top strip, and painted the footer last. I also used a smaller footer title after seeing it collide with the timer at 135 pixels wide. `core/games/catch.h:14` locates the mouth for the template's fixed collision band.
+- `core/engine/ui.h:49` clamps the speech bubble's rectangle, but not its lettering. “Crunch crunch!” already touched the bezels and “STOMP STOMP!” clipped. Short action lines fix that without changing the shared card. The bold countdown text also has no fit check (`core/engine/ui.cpp:32`); “Soft roars!” and “Or tap A” get separate lines in the pet's countdown hook instead of one long line.
+- The simulator can check input handling and echo scoring, not the physical microphone's response to a child's voice (`README.md:198`). I used the dragon's starting loudness thresholds and kept the quiet button alternative available even with a working mic. The hardware check only compiles and links.

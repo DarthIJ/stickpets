@@ -1,0 +1,6 @@
+{
+  "name": "alien",
+  "version": "0.1.0",
+  "kinds": ["pet"],
+  "records": ["flight"]
+}
