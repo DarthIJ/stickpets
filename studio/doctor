@@ -48,6 +48,7 @@ if [ "${1:-}" = stop ]; then
   echo "doctor: removed"; exit 0
 fi
 
+"$here/docker-room" # before a build can fill Docker's disk
 pin=${ULTIMATE_PIN:-$(cat "$here/ULTIMATE_PIN")}
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT

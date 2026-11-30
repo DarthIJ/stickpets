@@ -20,10 +20,12 @@ image puts this folder in its Ultimate clone as the built-in `studio` extension 
 - **Update** (`update.ts`): `release` fetches the newest StickPets release (the staged bundle `studio/sync` gives,
   else the game's `upstream` remote, else the copy in the image, `/opt/studio/esp32.bundle`) and returns CHANGELOG.md's
   new lines. `update` merges it on the `stickpets-update` branch in `~/bunny/update`, runs `sticks3/stickpets check`
-  there and checks every Studio extension still loads; only then does her `main` fast-forward to it (Play restarts;
-  sticks follow on their next hello). Red leaves `main` alone, names what broke, and keeps the branch for a builder
+  there and checks every Studio extension still loads (an `upstream` release that changes `sticks3/family/`, other
+  than its README, is red before that, naming the files; `studio/sync`'s bundle may change it); only then does her
+  `main` fast-forward to it (Play restarts; sticks follow on their next hello). Red leaves `main` alone, names what broke, and keeps the branch for a builder
   (the game's `update-stickpets` skill). `updateStatus` follows it; the last result is in `~/bunny/update.json`.
   `studio: 'newer'` means the game's `studio/` differs from the image's (`/opt/studio/RELEASE`): rebuild the image.
+  Its test, on throwaway repos: `node --test studio/extension/test/update.test.ts`.
 
 - **Friends:** Bun-Bun (@ultimate) and the builder jobs it hands off, bouncing while they work. Tap one to see its
   chat, under that builder's name. Each job is its own forest animal (`builders.ts`: Builder Fox, Badger, Mouse,

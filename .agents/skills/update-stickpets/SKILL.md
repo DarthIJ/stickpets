@@ -22,7 +22,10 @@ Commit or put away anything uncommitted first. Then find the commit from before 
 - **Not yet:** `before=$(git rev-parse HEAD)`, then bring it in: `git fetch upstream && git merge upstream/main`
   (or the remote and branch the family follows: `git remote -v`).
 
-A conflict is in upstream's files, never in `family/`: it means this copy changed an upstream file
+A conflict from an upstream release is in upstream's files: the Studio's Update refuses (red, naming the files) an
+upstream release that changes anything in `family/` other than its README (`studio/extension/update.ts`). A local
+release from `studio/sync` may change `family/`; a conflict there is the family's own two versions, so ask the
+grown-up which to keep. A conflict in upstream's files means this copy changed an upstream file
 (`sticks3/core-edit-check` lists them). Take upstream's version, then put the family's change back as an extension
 in `family/extensions/` (or a copy of the upstream extension there, which replaces it). If you can't tell what the
 family's change was for, stop and ask the grown-up.

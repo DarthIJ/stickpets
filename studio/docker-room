@@ -1,0 +1,23 @@
+#!/bin/bash
+# Whether this computer's Docker has room for a Studio image build and a try (one leaves about 9 GB behind): measured
+# by df in a tiny throwaway container, so it is Docker's own disk (Docker Desktop's VM), not this computer's. Fails
+# early, saying what is free and how to make room; it never removes anything itself.
+#   studio/docker-room            needs DOCKER_ROOM_GB free (default 12)
+set -euo pipefail
+need=${DOCKER_ROOM_GB:-12}
+[[ $need =~ ^[0-9]+$ ]] || { echo "docker-room: DOCKER_ROOM_GB is a whole number of GB" >&2; exit 1; }
+free=$(docker run --rm --network none --entrypoint df alpine -k / | awk 'NR == 2 { print $4 }') \
+  || { echo "docker-room: could not measure Docker's free disk (docker run alpine df)" >&2; exit 1; }
+[[ $free =~ ^[0-9]+$ ]] || { echo "docker-room: could not read Docker's free disk: $free" >&2; exit 1; }
+gb=$(awk -v k="$free" 'BEGIN { printf "%.1f", k / 1024 / 1024 }')
+if [ "$free" -lt $((need * 1024 * 1024)) ]; then
+  cache=$(docker system df --format '{{.Type}}: {{.Reclaimable}}' | sed -n 's/^Build Cache: //p')
+  cat >&2 <<EOF
+docker-room: Docker has $gb GB free; this needs $need GB (an image build and a try leave about 9 GB).
+  Make room yourself, then run it again:
+    docker builder prune -f      # the build cache${cache:+ (reclaimable: $cache)}
+  See what else takes space with: docker system df
+EOF
+  exit 1
+fi
+echo "docker-room: $gb GB free in Docker (needs $need GB)"

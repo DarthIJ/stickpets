@@ -83,7 +83,9 @@ settings with secret values redacted, without running Docker or SSH.
   built in runs `studio/migrate` first: it removes identical old built-ins and saves changed files or overlays.
 - **Test:** `ULTIMATE=/path/to/ultimate studio/doctor` builds and checks the image in local Docker, runs Chrome and
   drives two pretend sticks (`link-check` and `pretend-stick`). Supply the model settings to test a real chat.
-  Stop and remove its Docker objects with `studio/doctor stop`. Run it before changing `ULTIMATE_PIN`.
+  Stop and remove its Docker objects with `studio/doctor stop`. Run it before changing `ULTIMATE_PIN`. It first
+  checks that Docker has 12 GB free (`studio/docker-room`, `DOCKER_ROOM_GB`) and stops if not, naming
+  `docker builder prune -f`; it never removes anything to make room.
 
 ## What the agents may do
 

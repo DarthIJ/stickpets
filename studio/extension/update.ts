@@ -201,6 +201,18 @@ export function startUpdate(u: Updater, game: string, given: Source, health: () 
     await git(game, 'update-ref', FAILED, target) // kept for a builder if this one ends red
     Object.assign(state, { release: found.commit, releaseCommit: target, studio: found.studio })
     if (!found.behind) return finish('green', { after: state.before })
+    // `sticks3/family/` is the family's: a release from upstream that changes it (beyond its README) is refused, named.
+    // The staged bundle (studio/sync) is exempt: the family's files come from it.
+    if (found.from === 'upstream') {
+      const family = (await git(game, 'diff', '--name-only', `${head}...${target}`, '--', 'sticks3/family', ':!sticks3/family/README.md'))
+        .split('\n')
+        .filter(Boolean)
+      if (family.length)
+        return finish('red', {
+          failures: family.map((file) => `The new version changes the family's own file ${file}`),
+          log: 'Upstream releases never change sticks3/family/ (other than its README). Ask upstream, or bring it in by hand.',
+        })
+    }
 
     step('Bringing it into a copy of the game', 'merge')
     // Its own checkout, a worktree of the family’s game that only Update uses: anything else there is left alone.
