@@ -17,11 +17,13 @@ import {
   useConversationId,
   useConversations,
   useExternal,
+  useNow,
   usePageVisible,
   type ConversationSummary,
 } from '@/sdk/solid'
+import type { Builders, Job } from './builders.ts'
 import { AskAGrownUp, GrownupsGate, GrownupsPage, KeyStaysHome } from './grownups.solid.tsx'
-import { petLabel, sendReason, strings, studioLanguage, type SendReason } from './strings.ts'
+import { petLabel, sendReason, stepText, strings, studioLanguage, type SendReason } from './strings.ts'
 import './studio.css'
 
 const AboutAction = actionRef<null, { language: string; homePet: string }>('studio', 'about')
@@ -57,6 +59,7 @@ type StickStatus = {
 type NamedStick = StickStatus & { id: string; name: string; defaultName: boolean; pet: string; animal: string }
 type Status = {
   phase: 'off' | 'building' | 'playing' | 'broken'
+  generation: number // moves on with every start of the practice game
   log: string
   helper?: number
   pet: string
@@ -88,40 +91,29 @@ const PlayAction = actionRef<{ helper: boolean; pet: string }, { phase: string }
 const StatusAction = actionRef<null, Status>('studio', 'status')
 const SendAction = actionRef<{ commit: string; stick: string }, { sent: boolean; reason?: SendReason }>('studio', 'send')
 
-// Who's who: Bun-Bun, and each job it hands off as its own forest animal (the studio extension's builders.ts).
+// Who's who: Bun-Bun, and each job it hands off as its own forest animal with its step (builders.ts).
 type Character = { emoji: string; name: string }
-type Builders = Record<number, Character>
 const BuildersAction = actionRef<null, Builders>('studio', 'builders')
 const BUNBUN: Character = { emoji: '🐰', name: 'Bun-Bun' }
-const builderOf = (builders: Builders, id?: number): Character =>
-  (id !== undefined && builders[id]) || { emoji: '🦊', name: 'Builder Fox' }
+const NO_BUILDERS: Builders = { jobs: {}, friends: [] }
+const builderOf = (builders: Builders, id?: number): Job =>
+  (id !== undefined && builders.jobs[id]) || { emoji: '🦊', name: 'Builder Fox' }
 const DAY = 24 * 60 * 60_000
 
-/**
- * Bun-Bun first, then its builder jobs working now or lately: its branches (label `coordinator`), and any job Bun-Bun
- * ran as its own subagent, which carries the job's name as its label instead. Only jobs with an animal: hidden
- * tests have none, and until the animals load none shows.
- */
-function useFriends(builders: Accessor<Builders | undefined>) {
+/** Bun-Bun first, then the builder jobs the Studio lists (builders.ts), as conversations. */
+function useFriends(builders: Accessor<Builders>) {
   const conversations = useConversations()
   return createMemo(() => {
-    const all = conversations()
-    const animals = builders()
-    const now = Date.now()
-    const bunbun = all.find((c) => c.label === 'agent' && c.title === '@ultimate') // not hidden test agents
-    const helpers = all
-      .filter((c) => c.label === 'coordinator' || (!!bunbun && c.parentConversationId === bunbun.id))
-      .filter((c) => c.busy || now - (c.inputAt ?? c.answerAt ?? 0) < 2 * DAY)
-      .filter((c) => !!animals?.[c.id])
-      .toSorted((a, b) => Number(b.busy) - Number(a.busy) || (b.inputAt ?? 0) - (a.inputAt ?? 0))
-      .slice(0, 8)
-    return bunbun ? [bunbun, ...helpers] : helpers
+    const byId = new Map<number, ConversationSummary>(conversations().map((c) => [c.id, c]))
+    const { bunbun, friends } = builders()
+    return [bunbun, ...friends].flatMap((id) => (id !== undefined && byId.get(id)) || [])
   })
 }
 
-function Friend(props: { conversation: ConversationSummary; shown: boolean; builders: Builders }) {
-  const helper = () => props.conversation.label !== 'agent'
-  const who = () => (helper() ? builderOf(props.builders, props.conversation.id) : BUNBUN)
+function Friend(props: { conversation: ConversationSummary; shown: boolean; builders: Builders; now: number }) {
+  const helper = () => props.conversation.id !== props.builders.bunbun
+  const job = () => builderOf(props.builders, props.conversation.id)
+  const who = () => (helper() ? job() : BUNBUN)
   return (
     <Button
       aria-label={text.showChat(who().name, props.conversation.id)} // two jobs can share an animal
@@ -138,9 +130,10 @@ function Friend(props: { conversation: ConversationSummary; shown: boolean; buil
             ? props.conversation.busy
               ? text.working
               : text.yourHelper
-            : props.conversation.label === 'coordinator' // its job's name, working or not (the avatar shows it's busy)
-              ? (props.conversation.title ?? '')
-              : props.conversation.label // a job Bun-Bun ran itself: its name (its title is the start of its prompt)
+            : (stepText(text, job(), props.now) ?? // where it is with her wish, else its job's name
+              (props.conversation.label === 'coordinator'
+                ? (props.conversation.title ?? '')
+                : props.conversation.label)) // a job Bun-Bun ran itself: its name (its title is the start of its prompt)
           }
         </span>
       </span>
@@ -148,17 +141,19 @@ function Friend(props: { conversation: ConversationSummary; shown: boolean; buil
   )
 }
 
-function Friends(props: { builders: Builders | undefined }) {
+function Friends(props: { builders: Builders }) {
   const friends = useFriends(() => props.builders)
   const shownId = useConversationId()
+  const now = useNow(30_000) // a working builder's minutes move on between its changes
   return (
     <nav class="studio-friends">
       <h2 class="studio-heading">{text.friends}</h2>
       <For each={friends()} keyed={(conversation) => conversation.id}>
         {(conversation) => (
           <Friend
-            builders={props.builders ?? {}}
+            builders={props.builders}
             conversation={conversation()}
+            now={now()}
             shown={conversation().id === shownId()}
           />
         )}
@@ -173,9 +168,10 @@ function ChatHead(props: { builders: Builders }) {
   const conversations = useConversations()
   const shown = createMemo(() => {
     const conversation = conversations().find((c) => c.id === shownId())
-    if (!conversation || conversation.label === 'agent' || !props.builders[conversation.id]) return undefined
+    const who = conversation && props.builders.jobs[conversation.id]
+    if (!who) return undefined
     const job = conversation.label === 'coordinator' ? conversation.title : conversation.label
-    return { who: props.builders[conversation.id], job }
+    return { who, job }
   })
   return (
     <Show when={shown()}>
@@ -298,15 +294,19 @@ function Play(props: { shown: boolean; builders: Builders }) {
   const conversations = useConversations()
   const shownId = useConversationId()
   const helper = createMemo(() => conversations().find((c) => c.id === status.data()?.helper))
-  const lookingAtHelper = createMemo(
-    () => conversations().find((c) => c.id === shownId())?.label === 'coordinator',
-  )
+  const lookingAtHelper = () => props.builders.jobs[shownId() ?? -1] !== undefined
   const sticks = () => status.data()?.sticks ?? []
   const seenSticks = createMemo(() => sticks().filter((stick) => stick.seen !== undefined))
   const pets = createMemo(() => [...new Set(sticks().map((stick) => stick.pet))])
   const pet = () => status.data()?.pet ?? about?.homePet ?? 'starter'
   const animal = () => status.data()?.animal ?? pet()
   const [real, setReal] = createSignal(false)
+  // A builder's version put in Practice is the one she'll want to try: show Practice, not the real stick, once for each
+  // start (seen while building or later, since Play doesn't poll while she's in the chat).
+  createEffect(
+    () => (status.data()?.helper !== undefined ? status.data()?.generation : undefined),
+    (generation) => void (generation !== undefined && setReal(false)),
+  )
   const [pick, setPick] = createSignal('mine')
   const chosen = () => seenSticks().find((stick) => stick.id === pick()) ?? seenSticks()[0]
   const onStick = () => real() && !!chosen()
@@ -468,7 +468,7 @@ function Studio() {
   const visible = usePageVisible()
   const portrait = usePortrait()
   const loaded = useAction(BuildersAction, null, { every: () => (visible() ? 3000 : undefined) })
-  const builders = () => loaded.data() ?? {}
+  const builders = () => loaded.data() ?? NO_BUILDERS
   return (
     <div
       class="studio"
@@ -491,9 +491,9 @@ function Studio() {
         </Show>
         <GrownupsGate onBack={() => setGrownups(false)} onOpen={() => setGrownups(true)} open={grownups()} text={text} />
       </header>
-      <Show fallback={<GrownupsPage />} when={!grownups()}>
+      <Show fallback={<GrownupsPage bunbun={builders().bunbun as ConversationSummary['id'] | undefined} />} when={!grownups()}>
         <div class={cn('studio-body', playOpen() && 'studio-body-playing')}>
-          <Friends builders={loaded.data()} />
+          <Friends builders={builders()} />
           <main class="studio-chat">
             <ChatHead builders={builders()} />
             <AskAGrownUp text={text} />

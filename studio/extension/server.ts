@@ -10,8 +10,9 @@ import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { defineExtension, defineTool, section } from '@earendil-works/pi-durable'
 import { num, obj, opt, str } from '@earendil-works/pi-schema'
-import { sendReason, strings, type SendReason } from './strings.ts'
-import { builders } from './builders.ts'
+import { sendReason, stepText, strings, type SendReason } from './strings.ts'
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
+import { bunbunOf, builders } from './builders.ts'
 import { openDoor } from './door.ts'
 import { PET_ID, petWord, setupOf } from './pets.ts'
 import { loadUpdate, release, startUpdate, stopUpdate, updateStatus, type Source, type Updater } from './update.ts'
@@ -30,6 +31,7 @@ import {
   send as sendTo,
   startStick,
   stopStick,
+  type News,
   type Stick,
 } from './stick.ts'
 
@@ -43,7 +45,11 @@ type Host = {
   onOpen(callback: (opened: AsyncDisposableStack) => Promise<void>): void
   conversations(): Parameters<typeof builders>[0]
   extensions(): { name: string; enabled: boolean; facets: { server: boolean }; server?: { error?: string } }[]
-  harness(): SpendHarness
+  harness(): SpendHarness & {
+    conversation(id: number, context: typeof BACKGROUND_CONTEXT): Promise<{
+      submit(input: { type: 'input'; content: string; requestId: string; whenBusy: 'followUp' }, context: typeof BACKGROUND_CONTEXT): Promise<unknown>
+    } | undefined>
+  }
 }
 type Ctx = { host: Host; conversationId?: number }
 
@@ -157,14 +163,15 @@ export default function studio(host: Host) {
     const game = realpathSync(host.projectRoot)
     sticks = state
     opened.defer(async () => { await Promise.all([...state.values()].map((stick) => stopStick(stick, stopGroup))) })
-    for (const stick of state.values()) startStick(stick, game, enqueue)
+    const tell = (stick: Stick, news: News) => tellBunBun(host, stick, news)
+    for (const stick of state.values()) startStick(stick, game, enqueue, tell)
     await openDoor(state, (mac, pet) => {
       // Open to any stick at home with a matching setup in the family’s game, and only a handful: each gets its own
       // checkout and builds in the Studio.
       if (state.size > MAX_STICKS || !setupOf(join(game, 'sticks3'), pet)) return undefined
       const stick = newStick(mac, pet)
       state.set(mac, stick)
-      startStick(stick, game, enqueue)
+      startStick(stick, game, enqueue, tell)
       return stick
     }, opened)
   })
@@ -177,14 +184,16 @@ export default function studio(host: Host) {
         name: 'builder_name',
         description:
           "Which forest animal a builder job is (each of Bun-Bun's jobs is its own: Builder Fox, Builder Badger, …), as " +
-          'she sees it in the Studio: by its conversation `id`, or your own without one. Call it before naming a builder ' +
-          'to her; never guess.',
+          'she sees it in the Studio, and where it is with her wish (working on it for how long, putting it in Practice, ' +
+          'ready to try there): by its conversation `id`, or your own without one. Call it before naming a builder ' +
+          'or saying how it is going; never guess.',
         parameters: obj({ id: opt(num()) }),
         replay: 'safe', // the animal is kept once given: asking again gives the same one
         async execute(input, api) {
           const id = input.id ?? Number(api.conversationId)
-          const builder = builders(host.conversations())[id]
-          const text = builder ? `${builder.name} ${builder.emoji}` : `#${id} is not one of Bun-Bun's builder jobs`
+          const job = builders(host.conversations(), practice(host)).jobs[id]
+          const step = job && stepText(strings.en, job)
+          const text = job ? `${job.name} ${job.emoji}${step ? `: ${step}` : ''}` : `#${id} is not one of Bun-Bun's builder jobs`
           return { output: [{ type: 'text', text }] }
         },
       }),
@@ -242,6 +251,30 @@ function checkout(host: Host, path: string) {
 /** The conversation whose worktree `copy` is, or undefined for the family’s game. */
 const helperOf = (host: Host, copy: string) =>
   copy && copy !== realpathSync(host.projectRoot) ? Number(basename(copy)) || undefined : undefined
+/**
+ * A stick kept a new version: Bun-Bun hears it once (by stick and version) and tells her, so "it's on your stick" is
+ * news from the stick, not a promise. Only Studio words: a stick's own name comes from its hello. False when Bun-Bun
+ * isn't there yet (the stick tells again on its next check).
+ */
+async function tellBunBun(host: Host, stick: Stick, { target, from }: News) {
+  const bunbun = bunbunOf(host.conversations())
+  const conversation = bunbun && (await host.harness().conversation(bunbun.id, BACKGROUND_CONTEXT))
+  if (!conversation) return false
+  const builder = from && builders(host.conversations(), practice(host)).jobs[helperOf(host, from) ?? -1]
+  const which = stick.name ?? (stick.id === 'mine' ? 'My stick' : `The ${petWord(join(stick.game!, 'sticks3'), stick.pet)} stick`)
+  const version = builder ? `${builder.name}’s version ${builder.emoji}` : 'the new version of the game'
+  await conversation.submit({
+    type: 'input', // she reads it in Bun-Bun's chat too
+    content: `📟 ${which} has ${version} ✓`,
+    requestId: `stick-kept:${stick.id}:${target}`,
+    whenBusy: 'followUp',
+  }, BACKGROUND_CONTEXT)
+  console.log(`studio: told Bun-Bun ${stick.id} kept ${target.slice(0, 7)}`)
+  return true
+}
+
+/** Whose version Play's practice game plays, and how far it got. */
+const practice = (host: Host) => ({ helper: helperOf(host, play.copy), phase: play.phase })
 
 /** When process `pid` started, in clock ticks since boot; undefined once it is gone. */
 function startedAt(pid: number) {
@@ -438,12 +471,12 @@ export const actions = {
       defaultName: stick.name === undefined && (stick.id === 'mine' || stick.petName === undefined),
       firmware: stick.firmware, ...stickStatus(stick),
     }))
-    return { phase, log: phase === 'broken' ? log.slice(-1500) : '', lastExit, pet, animal: petWord(join(copy || game, 'sticks3'), pet),
+    return { phase, generation: play.generation, log: phase === 'broken' ? log.slice(-1500) : '', lastExit, pet, animal: petWord(join(copy || game, 'sticks3'), pet),
       helper: helperOf(ctx.host, copy), stick: stickStatus(sticks.get('mine')!), sticks: list }
   },
-  /** Each builder job's forest animal, by conversation (Friends, the chat's header). */
+  /** Bun-Bun, each builder job's forest animal and step, and the jobs Friends lists (builders.ts). */
   async builders(_args: unknown, ctx: Ctx) {
-    return builders(ctx.host.conversations())
+    return builders(ctx.host.conversations(), practice(ctx.host))
   },
   /** Send to my stick: `commit`, the version she was shown as sendable, goes onto the stick now, through the same
    * checks as any update; refused when Play plays another version by now. */

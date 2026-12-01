@@ -19,6 +19,11 @@ Read the part an update brought with `git diff <before> HEAD -- sticks3/CHANGELO
 
 ### Added
 
+- **The Studio follows a builder's wish step by step.** Friends shows where each builder is (working on it for how
+  many minutes, putting it in Practice, ready to try) and the `builder_name` tool says the same to Bun-Bun, which no
+  longer guesses how long is left. Play switches to Practice when a builder's version goes in. When a stick keeps a
+  new version, Bun-Bun gets a 📟 note to tell the child. Up to two builders work at once, each on its own wish.
+- `DESIGN.md`: three lessons from children playing (shake games, chance, an unwell pet that still looks like itself).
 - **Life at home** (`core/stickpets/home_life.h`, "Life at home" in `extensions/README.md`). `stickpets::HomeLife`
   gives a pet's home screen some life: it wanders and hops, slides when tilted, gets hearts and a chirp on A,
   bounces on a shake, blinks, and shows a thought bubble for a low need (Zzz asleep). Every upstream pet and the

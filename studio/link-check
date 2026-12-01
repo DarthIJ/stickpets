@@ -2,7 +2,8 @@
 // Plays the stick against the doctor's Studio in this computer's Docker, as studio/STICK-LINK.md has it: pairs it,
 // says hello until it is offered the family’s game, and checks the offer's life: a download cut short or never followed by
 // `got` is no try, and an image turned down before its `got` ends the offer and is never offered again. Then a new
-// version lands, and is downloaded, checked by its SHA-256, got (a try, once: the offer ends), run on trial and kept.
+// version lands, and is downloaded, checked by its SHA-256, got (a try, once: the offer ends), run on trial and kept
+// (Bun-Bun is told once).
 // The original token and the chicken MAC pick separate images and screens. The legacy token stays out of action results
 // and logs. Only on a fresh container labelled stickpets.doctor=$DOCTOR_NAME (default stickpets-doctor).
 //
@@ -222,6 +223,12 @@ const kept = { firmware: second, image: digestB, rejected: digestA }
 expect((await hello(kept)) === 'ok\n', 'an offer once it was kept')
 await expectState('up-to-date', 'a hello that kept it')
 expect(journal().attempt === undefined, 'the try was not settled when it was kept')
+// Bun-Bun hears it, to tell her: once, as the Studio's log says.
+const told = () => spawnSync('docker', ['logs', container], { encoding: 'utf8', timeout: 60_000, maxBuffer: 256 << 20 })
+  .stdout.split('\n').filter((line) => line.includes(`told Bun-Bun mine kept ${second.slice(0, 7)}`)).length
+for (let i = 0; i < 20 && !told(); i++) await sleep(500)
+await hello(kept)
+expect(told() === 1, `Bun-Bun was told ${told()} times that the stick kept it, not once`)
 
 // The target moves on while an image is downloading: its got is turned away (no longer on offer), the stick installs
 // it anyway, and it is turned down. That image is remembered as turned down by itself, so when the family’s game goes back to

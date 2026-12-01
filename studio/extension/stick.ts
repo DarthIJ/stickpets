@@ -49,13 +49,16 @@ export type StickState =
 type Journal = {
   installed?: string // the image (digest) the stick last ran and kept
   failed: Record<string, 'rolled back' | 'not taken'> // commits never offered again
-  attempt?: { target: string; sha: string; at: number; tries: number } // the last image the stick said got for:
-  // when, and how many times
+  attempt?: { target: string; sha: string; at: number; tries: number; from?: string } // the last image the stick said
+  // got for: when, how many times, and the builder's checkout when it is a version she sent from there
   chosen?: { target: string; over: string; from?: string } // a version she sent by hand (from that checkout), while
   // the game’s main is still `over`
   hello?: { at: number; text: string; pet?: string } // the stick's last hello, until it is paired again
   rejected: string[] // every image (digest) the stick's bootloader turned down, whatever was offered then: never again
+  news?: News[] // versions it kept that Bun-Bun hasn't been told of yet
 }
+/** A version the stick kept: its commit, and the builder's checkout when she sent it from there. */
+export type News = { target: string; from?: string }
 
 /** An image built for `head` that passed the checks: its digest as the stick names it, and its whole SHA-256. */
 type Image = { head: string; path: string; sha: string; sha256: string; bytes: number }
@@ -73,6 +76,7 @@ export type Stick = StickRecord & Journal & {
   screen?: Buffer // its last screen (a BMP), also in ~/bunny/screen.bmp
   game?: string
   wake?: () => void // checks now (after a check under way)
+  tell?: (news: News) => Promise<boolean> // tells Bun-Bun it kept a version; false when it couldn't yet
   reserved?: boolean // a send is being set up
   brokenBuild?: { head: string; at: number } // tried again after 10 minutes, or with the next commit
   stopped: boolean
@@ -158,17 +162,19 @@ export function buildQueue() {
 
 /** Checks every 30 s (5 s while an update is under way) until `stopStick`; reads the journal only now, after any
  * core before has let go. */
-export function startStick(stick: Stick, game: string, enqueue: ReturnType<typeof buildQueue>) {
+export function startStick(stick: Stick, game: string, enqueue: ReturnType<typeof buildQueue>, tell: (stick: Stick, news: News) => Promise<boolean>) {
   const { journal, screen: screenFile } = stick.paths
   const saved: Partial<Journal> = existsSync(journal) ? JSON.parse(readFileSync(journal, 'utf8')) : {}
-  const { installed, failed, attempt, chosen, hello, rejected } = saved
+  const { installed, failed, attempt, chosen, hello, rejected, news } = saved
   const screen = existsSync(screenFile) ? readFileSync(screenFile) : undefined
-  Object.assign(stick, { installed, failed: failed ?? {}, rejected: rejected ?? [], attempt, chosen, hello, screen, game, stopped: false })
+  Object.assign(stick, { installed, failed: failed ?? {}, rejected: rejected ?? [], attempt, chosen, hello, news, screen, game, stopped: false })
+  stick.tell = (news) => tell(stick, news)
   let checking = false,
     again = false
   const tick = () => {
     checking = true
     stick.tick = check(stick, game, enqueue)
+      .then(() => tellNews(stick))
       .catch((error) => log(stick, `check: ${error}`))
       .finally(() => {
         checking = false
@@ -200,9 +206,9 @@ export const log = (stick: Stick, text: string) => {
 }
 
 function keep(stick: Stick) {
-  const { installed, failed, attempt, chosen, hello, rejected, paths: { journal } } = stick
+  const { installed, failed, attempt, chosen, hello, rejected, news, paths: { journal } } = stick
   mkdirSync(stick.paths.dir, { recursive: true })
-  writeFileSync(`${journal}.new`, JSON.stringify({ installed, failed, attempt, chosen, hello, rejected }))
+  writeFileSync(`${journal}.new`, JSON.stringify({ installed, failed, attempt, chosen, hello, rejected, news }))
   renameSync(`${journal}.new`, journal)
 }
 
@@ -465,11 +471,21 @@ export function got(stick: Stick, sha256: string) {
   if (offer?.sha256 !== sha256) return false
   stick.offer = undefined
   const before = stick.attempt?.target === offer.head ? stick.attempt.tries : 0
-  stick.attempt = { target: offer.head, sha: offer.sha, at: Date.now(), tries: before + 1 }
+  const from = stick.chosen?.target === offer.head ? stick.chosen.from : undefined
+  stick.attempt = { target: offer.head, sha: offer.sha, at: Date.now(), tries: before + 1, from }
   keep(stick)
   stick.state = 'checking'
   log(stick, `the stick got ${offer.head} (try ${before + 1})`)
   return true
+}
+
+/** Tells Bun-Bun of each version the stick kept, oldest first; what isn't told yet stays in the journal for the next
+ * check, also across a restart. */
+async function tellNews(stick: Stick) {
+  while (stick.news?.length && (await stick.tell?.(stick.news[0]))) {
+    stick.news = stick.news.slice(1)
+    keep(stick)
+  }
 }
 
 /** The stick's screen, after its hello (door.ts). */
@@ -526,13 +542,16 @@ function decide(stick: Stick): Image | undefined {
   // The image it got last: its bootloader turned it down, or it runs and was kept (on trial it may still go
   // back). Settled before anything newer is offered.
   const sent = stick.attempt
+  const kept = sent && running === sent.sha && trusted === '1'
   if (sent && rejected === sent.sha) stick.failed[sent.target] = 'rolled back'
-  if (sent && (rejected === sent.sha || (running === sent.sha && trusted === '1'))) stick.attempt = undefined
+  if (sent && kept) stick.news = [...(stick.news ?? []), { target: sent.target, from: sent.from }]
+  if (sent && (rejected === sent.sha || kept)) stick.attempt = undefined
   // Remembered by image, not by what was on offer: an image downloaded just before the target moved on can still
   // come back turned down, and must never be offered again under any commit.
   if (HEX.test(rejected) && !stick.rejected.includes(rejected)) stick.rejected = [...stick.rejected, rejected].slice(-100)
   if (head && sha && stick.rejected.includes(sha)) stick.failed[head] = 'rolled back'
   keep(stick)
+  if (kept) stick.wake?.() // tells Bun-Bun now
   // What the stick runs now comes first: a version kept on it is up to date, whatever happened to it before.
   if (sha && running === sha) return void (stick.state = trusted === '1' ? 'up-to-date' : 'checking')
   if (trusted !== '1') return void (stick.state = 'checking') // never over a version on trial: that overwrites its fallback

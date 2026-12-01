@@ -12,13 +12,13 @@ import {
   ROOT,
   runCommand,
   useAction,
-  useConversations,
   useDialog,
   usePageVisible,
   useModels,
   useNow,
   writerNow,
   writingAs,
+  type ConversationSummary,
   type ModelsResponse,
 } from '@/sdk/solid'
 import { FEATURES } from '@/../../lib/families.shared.ts'
@@ -346,12 +346,10 @@ const CHOICES = [
   { name: 'Quick jobs', detail: 'Short, simple tasks', families: ['fast', 'tiny'] },
 ] as const
 
-function Models() {
+function Models(props: { bunbun?: ConversationSummary['id'] }) {
   const families = useFamilies()
   const models = useModels()
   const connected = useConnected()
-  const conversations = useConversations()
-  const bunbun = () => conversations().find((c) => c.label === 'agent' && c.title === '@ultimate')?.id
   const [saved, setSaved] = createSignal<string>()
   const [error, setError] = createSignal<string>()
   // A save and the refresh after it: both pickers wait, so the next choice builds on the families as saved.
@@ -398,7 +396,7 @@ function Models() {
         return
       }
       const done = `${choice.name} now run on ${info.name}`
-      const id = bunbun()
+      const id = props.bunbun
       if (choice.families[0] === 'default' && id !== undefined) {
         const slash = model.indexOf('/')
         const thinkingLevel = specs.default?.thinking
@@ -862,12 +860,13 @@ function About() {
   )
 }
 
-export function GrownupsPage() {
+/** `bunbun`: Bun-Bun's conversation (builders.ts), whose model follows the helpers' choice at once. */
+export function GrownupsPage(props: { bunbun?: ConversationSummary['id'] }) {
   return (
     <div class="grownups" lang="en">
       <div class="grownups-column">
         <Account />
-        <Models />
+        <Models bunbun={props.bunbun} />
         <Spending />
         <Update />
         <About />

@@ -133,6 +133,16 @@ saves. An optional result callback applies per-game rewards. The pet draws its h
 art and any extras on the result card. Give the engine `play.leaveScene()` in its leave hook so it stops the game
 even when napping. A whole new game is just another `Game`; see football or robot for examples.
 
+What children playing these games taught us:
+
+- **Nobody reads the screen while shaking.** A shake game can't ask you to notice a colour or a word mid-shake: show
+  it before the shake starts, or say it with a sound.
+- **Chance is new every time.** Pick who or what by `random()` each round, never by position, and don't call
+  `randomSeed()` with a fixed number outside a test (on the stick `random()` already uses the hardware's random
+  numbers). A short script that starts the game twice shows the picks differ.
+- **A pet that is unwell still looks like itself.** A sick or tired look goes on top of the colours the child chose
+  (a face, a bubble, a tint on the edges), never in place of them.
+
 ### Features (features)
 
 A feature is an extra a pet can leave out. Each entry in a pet's feature list names its saved record and any hooks

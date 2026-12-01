@@ -1,3 +1,5 @@
+import type { Job } from './builders.ts'
+
 const en = {
   studio: 'Studio',
   studioTitle: 'Bunny Studio',
@@ -36,6 +38,11 @@ const en = {
   gameDidntStart: "Oops, the game didn't start. Ask Bun-Bun to fix it!",
   yourGame: (pet: string) => `Your ${pet} game`,
   builderVersion: (name: string, emoji: string) => `✨ ${name}’s new version ${emoji}`,
+  steps: {
+    working: (minutes: number) => (minutes < 1 ? 'working on it… just started' : `working on it… ${minutes} min`),
+    trying: 'putting it in 🎮 Practice…',
+    ready: 'ready to try in 🎮 Practice!',
+  },
   seenNow: 'seen just now',
   seenMinutes: (n: number) => `seen ${n} min ago`,
   seenHours: (n: number) => `seen ${n} hours ago`,
@@ -124,6 +131,11 @@ export const strings: Record<'en' | 'es' | 'it', Strings> = {
     gameDidntStart: '¡Uy, el juego no arrancó! Pide a Bun-Bun que lo arregle.',
     yourGame: (pet) => `Tu juego: ${pet}`,
     builderVersion: (name, emoji) => `✨ Nueva versión de ${name} ${emoji}`,
+    steps: {
+      working: (minutes) => (minutes < 1 ? 'trabajando… acaba de empezar' : `trabajando… ${minutes} min`),
+      trying: 'lo está poniendo en 🎮 Practicar…',
+      ready: '¡listo para probar en 🎮 Practicar!',
+    },
     seenNow: 'conectada ahora mismo',
     seenMinutes: (n) => `conectada hace ${n} min`,
     seenHours: (n) => `conectada hace ${n} h`,
@@ -204,6 +216,11 @@ export const strings: Record<'en' | 'es' | 'it', Strings> = {
     gameDidntStart: 'Ops, il gioco non è partito! Chiedi a Bun-Bun di sistemarlo.',
     yourGame: (pet) => `Il tuo gioco: ${pet}`,
     builderVersion: (name, emoji) => `✨ Nuova versione di ${name} ${emoji}`,
+    steps: {
+      working: (minutes) => (minutes < 1 ? 'al lavoro… ha appena iniziato' : `al lavoro… da ${minutes} min`),
+      trying: 'lo sta mettendo in 🎮 Fai pratica…',
+      ready: 'pronto da provare in 🎮 Fai pratica!',
+    },
     seenNow: 'connessa proprio ora',
     seenMinutes: (n) => `connessa ${n} min fa`,
     seenHours: (n) => `connessa ${n} ore fa`,
@@ -260,4 +277,10 @@ export function sendReason(text: Strings, reason?: SendReason): string | undefin
   if (reason === undefined) return undefined
   if (typeof reason === 'string') return text.sendReasons[reason]
   return text.petMismatch(petLabel(text, reason.gamePet), petLabel(text, reason.stickPet), reason.name)
+}
+
+/** Where a builder is with her wish (builders.ts), in her words; undefined when it is at none of the steps. */
+export function stepText(text: Strings, job: Pick<Job, 'step' | 'since'>, now = Date.now()) {
+  if (job.step === 'working') return text.steps.working(Math.floor((now - (job.since ?? now)) / 60_000))
+  return job.step && text.steps[job.step]
 }
