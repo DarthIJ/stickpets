@@ -1,0 +1,8 @@
+studio/deploy        text eol=lf
+studio/docker-room   text eol=lf
+studio/doctor        text eol=lf
+studio/link-check    text eol=lf
+studio/migrate       text eol=lf
+studio/pretend-stick text eol=lf
+studio/start         text eol=lf
+studio/sync          text eol=lf
