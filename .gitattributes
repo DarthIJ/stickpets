@@ -1,3 +1,5 @@
+# Shell scripts and data files that must stay LF on all platforms (including Windows).
+# Without this, git on Windows adds \r which breaks bash shebangs.
 studio/deploy        text eol=lf
 studio/docker-room   text eol=lf
 studio/doctor        text eol=lf
@@ -6,3 +8,8 @@ studio/migrate       text eol=lf
 studio/pretend-stick text eol=lf
 studio/start         text eol=lf
 studio/sync          text eol=lf
+studio/context       text eol=lf
+studio/ULTIMATE_PIN  text eol=lf
+studio/compose.yaml  text eol=lf
+studio/Dockerfile    text eol=lf
+studio/stickpets.service text eol=lf
