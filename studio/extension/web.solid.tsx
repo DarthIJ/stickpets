@@ -1,4 +1,4 @@
-import { Gamepad2Icon, HammerIcon, SparklesIcon } from '@lucide/solid'
+import { Gamepad2Icon, SparklesIcon } from '@lucide/solid'
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js'
 import type { Accessor } from 'solid-js'
 import { Button } from '@/components/ui/button.solid.tsx'
@@ -21,7 +21,7 @@ import {
   usePageVisible,
   type ConversationSummary,
 } from '@/sdk/solid'
-import type { Builders, Job } from './builders.ts'
+import type { Builders, Job, Step } from './builders.ts'
 import { AskAGrownUp, GrownupsGate, GrownupsPage, KeyStaysHome } from './grownups.solid.tsx'
 import { petLabel, sendReason, stepText, strings, studioLanguage, type SendReason } from './strings.ts'
 import './studio.css'
@@ -87,7 +87,7 @@ function seenText(seconds: number) {
   if (seconds < 2 * DAY / 1000) return text.seenHours(Math.floor(seconds / 3600))
   return text.seenDays(Math.floor(seconds / (DAY / 1000)))
 }
-const PlayAction = actionRef<{ helper: boolean; pet: string }, { phase: string }>('studio', 'play')
+const PlayAction = actionRef<{ pet: string } | { helper: number }, { phase: string }>('studio', 'play')
 const StatusAction = actionRef<null, Status>('studio', 'status')
 const SendAction = actionRef<{ commit: string; stick: string }, { sent: boolean; reason?: SendReason }>('studio', 'send')
 
@@ -95,7 +95,7 @@ const SendAction = actionRef<{ commit: string; stick: string }, { sent: boolean;
 type Character = { emoji: string; name: string }
 const BuildersAction = actionRef<null, Builders>('studio', 'builders')
 const BUNBUN: Character = { emoji: '🐰', name: 'Bun-Bun' }
-const NO_BUILDERS: Builders = { jobs: {}, friends: [] }
+const NO_BUILDERS: Builders = { jobs: {}, friends: [], shelf: [] }
 const builderOf = (builders: Builders, id?: number): Job =>
   (id !== undefined && builders.jobs[id]) || { emoji: '🦊', name: 'Builder Fox' }
 const DAY = 24 * 60 * 60_000
@@ -110,22 +110,28 @@ function useFriends(builders: Accessor<Builders>) {
   })
 }
 
+/**
+ * One friend, its look from its step (studio.css): working or putting its version in Practice, waiting for her to try
+ * it, or quiet. A builder's step comes from builders.ts only; Bun-Bun, not a builder, is working while its chat is busy.
+ */
 function Friend(props: { conversation: ConversationSummary; shown: boolean; builders: Builders; now: number }) {
   const helper = () => props.conversation.id !== props.builders.bunbun
   const job = () => builderOf(props.builders, props.conversation.id)
   const who = () => (helper() ? job() : BUNBUN)
+  const step = (): Step | undefined => (helper() ? job().step : props.conversation.busy ? 'working' : undefined)
   return (
     <Button
       aria-label={text.showChat(who().name, props.conversation.id)} // two jobs can share an animal
       class={cn('studio-friend', props.shown && 'studio-friend-shown', helper() && 'studio-helper')}
+      data-step={step()}
       onClick={() => switchConversation(props.conversation.id)}
       size={null}
       variant={null}
     >
-      <span class={cn('studio-avatar', props.conversation.busy && 'studio-busy')}>{who().emoji}</span>
+      <span class="studio-avatar">{who().emoji}</span>
       <span class="min-w-0">
         <span class="block truncate font-semibold">{who().name}</span>
-        <span class="block truncate text-[13px] opacity-70">
+        <span class="studio-friend-step">
           {!helper()
             ? props.conversation.busy
               ? text.working
@@ -292,9 +298,7 @@ function Play(props: { shown: boolean; builders: Builders }) {
   const status = useAction(StatusAction, null, { every: () => (props.shown ? 1500 : undefined) })
   const phase = () => status.data()?.phase ?? 'off'
   const conversations = useConversations()
-  const shownId = useConversationId()
   const helper = createMemo(() => conversations().find((c) => c.id === status.data()?.helper))
-  const lookingAtHelper = () => props.builders.jobs[shownId() ?? -1] !== undefined
   const sticks = () => status.data()?.sticks ?? []
   const seenSticks = createMemo(() => sticks().filter((stick) => stick.seen !== undefined))
   const pets = createMemo(() => [...new Set(sticks().map((stick) => stick.pet))])
@@ -328,10 +332,12 @@ function Play(props: { shown: boolean; builders: Builders }) {
     setRefused(result.sent ? undefined : { id: stick, why: sendReason(text, result.reason) ?? text.tryAgain })
     void status.refetch()
   }
-  const rebuild = async (nextPet: string) => {
-    await api.action(PlayAction, { helper: lookingAtHelper(), pet: nextPet })
+  // The family's game with a pet, or a builder's version from the shelf.
+  const choose = async (game: { pet: string } | { helper: number }) => {
+    await api.action(PlayAction, game)
     void status.refetch()
   }
+  const shelf = createMemo(() => props.builders.shelf.map((id) => ({ ...props.builders.jobs[id], id })))
   const builder = () => builderOf(props.builders, status.data()?.helper)
   const sendSticks = () => sticks().filter((stick) => stick.pet === pet() && stick.send.reason !== 'off')
   const stickLine = () => {
@@ -366,12 +372,41 @@ function Play(props: { shown: boolean; builders: Builders }) {
           </For>
         </SegmentedControl>
       </Show>
-      <Show when={!onStick() && pets().length > 1}>
+      <Show when={!onStick()}>
+        <div aria-label={text.whichVersion} class="studio-row studio-shelf" role="group">
+          <Button
+            aria-pressed={status.data()?.helper === undefined ? 'true' : 'false'}
+            class="studio-chip studio-shelf-chip"
+            disabled={phase() === 'building'}
+            onClick={() => choose({ pet: status.data()?.helper === undefined ? pet() : (about?.homePet ?? pet()) })}
+            size={null}
+            variant={null}
+          >
+            {text.myGame}
+          </Button>
+          <For each={shelf()} keyed={(job) => job.id}>
+            {(job) => (
+              <Button
+                aria-label={text.playVersionOf(job().name, job().id)} // two jobs can share an animal
+                aria-pressed={status.data()?.helper === job().id ? 'true' : 'false'}
+                class="studio-chip studio-shelf-chip"
+                disabled={phase() === 'building'}
+                onClick={() => choose({ helper: job().id })}
+                size={null}
+                variant={null}
+              >
+                {job().emoji} {job().name}
+              </Button>
+            )}
+          </For>
+        </div>
+      </Show>
+      <Show when={!onStick() && pets().length > 1 && status.data()?.helper === undefined}>
         <SegmentedControl
           aria-label={text.whichPet}
           class="studio-tabs"
           value={pet()}
-          onValueChange={(value) => { if (value && value !== pet()) void rebuild(value) }}
+          onValueChange={(value) => { if (value && value !== pet()) void choose({ pet: value }) }}
         >
           <For each={pets()}>
             {(name) => <SegmentedControlItem class="studio-tab" value={name}>{petName(sticks().find((stick) => stick.pet === name)?.animal ?? name)}</SegmentedControlItem>}
@@ -423,9 +458,6 @@ function Play(props: { shown: boolean; builders: Builders }) {
       <Show when={!onStick()}>
         <div class="studio-row">
           <StickButton at={at()} class="studio-chip" label={text.shakeButton} name={text.shake} tap="shake" />
-          <Button class="studio-chip" disabled={phase() === 'building'} onClick={() => rebuild(pet())} size={null} variant={null}>
-            <HammerIcon class="size-4" /> {text.tryChanges}
-          </Button>
         </div>
       </Show>
       <Show when={!onStick()}>

@@ -5,14 +5,14 @@
  * brings a new StickPets release into the family’s game (update.ts).
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { defineExtension, defineTool, section } from '@earendil-works/pi-durable'
+import { defineExtension, defineTool, GenerationTask, hook, section, type ConversationId, type Cursor, type EntryRecord, type Tx } from '@earendil-works/pi-durable'
 import { num, obj, opt, str } from '@earendil-works/pi-schema'
 import { sendReason, stepText, strings, type SendReason } from './strings.ts'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
-import { bunbunOf, builders } from './builders.ts'
+import { bunbunOf, builders, type Practice } from './builders.ts'
 import { openDoor } from './door.ts'
 import { PET_ID, petWord, setupOf } from './pets.ts'
 import { loadUpdate, release, startUpdate, stopUpdate, updateStatus, type Source, type Updater } from './update.ts'
@@ -47,20 +47,18 @@ type Host = {
   extensions(): { name: string; enabled: boolean; facets: { server: boolean }; server?: { error?: string } }[]
   harness(): SpendHarness & {
     conversation(id: number, context: typeof BACKGROUND_CONTEXT): Promise<{
-      submit(input: { type: 'input'; content: string; requestId: string; whenBusy: 'followUp' }, context: typeof BACKGROUND_CONTEXT): Promise<unknown>
+      submit(input: { type: 'input'; content: string; requestId: string; whenBusy: 'followUp'; entry: { kind: 'pi.user'; data: { stick: string } } }, context: typeof BACKGROUND_CONTEXT): Promise<unknown>
     } | undefined>
   }
 }
-type Ctx = { host: Host; conversationId?: number }
+type Ctx = { host: Host }
 
-type Phase = 'off' | 'building' | 'playing' | 'broken'
-// `copy`: the checkout it plays, the family’s game or a helper's worktree with a change she hasn't said yes to yet.
-type Play = {
-  phase: Phase
+/** What Practice plays and the pet for each builder version on its shelf, kept in ~/bunny/play.json. */
+type KeptPlay = { copy: string; pet: string; shelf: Record<number, string> }
+type Play = KeptPlay & {
+  phase: Practice['phase']
   log: string
   child?: ChildProcess
-  copy: string
-  pet: string
   generation: number
   queue: Promise<void>
   brokenAt?: number
@@ -83,6 +81,7 @@ const ORIGINS = [
 // with, so a change she hasn't said yes to can't touch the pet. `sim.pid` names the running simulator's process
 // group and when it started, so a reused number is never mistaken for it (start clears it with the container).
 const BUNNY = join(homedir(), 'bunny')
+const PLAYFILE = join(BUNNY, 'play.json')
 const PIDFILE = join(BUNNY, 'sim.pid')
 const BUILD_LIMIT = 10 * 60_000
 const MAX_STICKS = 8 // besides hers
@@ -114,6 +113,24 @@ function houseRules() {
   return [rules, speech && `Speak ${speech} with the child; code and commits stay in English.`].filter(Boolean).join('\n\n')
 }
 
+// The child's own words to Bun-Bun, not a stick's 📟 line (tellBunBun marks those with the stick).
+const AWAY = 3 * 60 * 60_000
+const hers = (entry: Pick<EntryRecord, 'kind' | 'data'>) =>
+  entry.kind === 'pi.user' && !(entry.data as { stick?: string } | undefined)?.stick
+/** Whether she wrote nothing to Bun-Bun for `AWAY`, newest entries first; undefined when it never heard her. */
+async function away(tx: Tx, conversationId: ConversationId, now: number) {
+  let cursor: Cursor | undefined
+  do {
+    const page = await tx.scanEntries({ conversationId }, 200, cursor)
+    for (const entry of page.items) {
+      const at = entry.model?.[0]?.timestamp
+      if (hers(entry) || (at !== undefined && now - at >= AWAY)) return at === undefined || now - at >= AWAY
+    }
+    cursor = page.next
+  } while (cursor)
+  return undefined
+}
+
 /** Enabled extensions whose server side failed to load, with why. */
 const broken = (host: Host) =>
   host
@@ -126,7 +143,7 @@ export default function studio(host: Host) {
   // One simulator for the core that serves: started when it opens, stopped before it lets go (a core swap prepares
   // the next core first, which waits for this). Kept across reloads of this file.
   play = host.resource('studio.play', () => {
-    const state: Play = { phase: 'off', log: '', copy: '', pet: familySettings().pet, generation: 0, queue: Promise.resolve() }
+    const state: Play = { phase: 'off', log: '', copy: '', pet: familySettings().pet, shelf: {}, generation: 0, queue: Promise.resolve() }
     play = state // onOpen runs at once when the harness is already open, before this returns
     const end = async () => {
       state.generation++ // nothing queued starts after this
@@ -134,7 +151,11 @@ export default function studio(host: Host) {
     }
     host.onOpen(async (opened) => {
       opened.defer(end)
-      await start(host, realpathSync(host.projectRoot))
+      const kept: KeptPlay | undefined = existsSync(PLAYFILE) ? JSON.parse(readFileSync(PLAYFILE, 'utf8')) : undefined
+      if (kept) state.shelf = kept.shelf
+      const choice = kept && existsSync(kept.copy) ? kept : undefined
+      start(host, choice?.copy ?? realpathSync(host.projectRoot), choice?.pet)
+      practice(host)
     })  // the open's stack also ends it at shutdown; a core swap's later close of the old core must not stop the new one's
     return state
   })
@@ -146,6 +167,7 @@ export default function studio(host: Host) {
     return state
   })
   play.pet ??= familySettings().pet // a simulator kept across a reload from before it tracked the pet
+  play.shelf ??= {}
   // One update at a time, kept across reloads; a check still running stops with the core that serves.
   updater = host.resource('studio.update', () => {
     const state: Updater = { state: loadUpdate() }
@@ -179,14 +201,29 @@ export default function studio(host: Host) {
     name: 'studio',
     // The family's house rules (~/.ultimate/house-rules.md) and language, for every agent.
     sections: [section('house_rules', () => houseRules())],
+    hooks: [
+      // Pi upstream: @earendil-works/pi-durable@1.7.0 — patched transactional beforeInput hook (as Ultimate's own).
+      hook(GenerationTask, {
+        // Her first word to Bun-Bun after hours away gets a note asking for a short recap first. Only an input that
+        // starts a run passes here: one steered into a run Bun-Bun is already in gets no recap (rare: its runs are short).
+        beforeInput: async (input, { tx, conversationId }) => {
+          if (!hers(input) || conversationId !== bunbunOf(host.conversations())?.id) return undefined
+          const now = Date.now()
+          if (!(await away(tx, conversationId, now))) return undefined
+          const content = 'She is back after more than three hours away. Open with a short recap (at most three items: ' +
+            'what waits for her in Practice, what is on the stick, the questions still waiting for her answer), then answer her.'
+          return { entries: [{ kind: 'studio.back', model: [{ role: 'user' as const, content, timestamp: now }] }] }
+        },
+      }),
+    ],
     tools: [
       defineTool({
         name: 'builder_name',
         description:
           "Which forest animal a builder job is (each of Bun-Bun's jobs is its own: Builder Fox, Builder Badger, …), as " +
           'she sees it in the Studio, and where it is with her wish (working on it for how long, putting it in Practice, ' +
-          'ready to try there): by its conversation `id`, or your own without one. Call it before naming a builder ' +
-          'or saying how it is going; never guess.',
+          'ready to try there, or waiting on the shelf): by its conversation `id`, or your own without one. ' +
+          'Call it before naming a builder or saying how it is going; never guess.',
         parameters: obj({ id: opt(num()) }),
         replay: 'safe', // the animal is kept once given: asking again gives the same one
         async execute(input, api) {
@@ -251,30 +288,57 @@ function checkout(host: Host, path: string) {
 /** The conversation whose worktree `copy` is, or undefined for the family’s game. */
 const helperOf = (host: Host, copy: string) =>
   copy && copy !== realpathSync(host.projectRoot) ? Number(basename(copy)) || undefined : undefined
+const worktreeOf = (host: Host, helper: number) => join(host.home, 'worktrees', String(helper))
+
 /**
- * A stick kept a new version: Bun-Bun hears it once (by stick and version) and tells her, so "it's on your stick" is
- * news from the stick, not a promise. Only Studio words: a stick's own name comes from its hello. False when Bun-Bun
- * isn't there yet (the stick tells again on its next check).
+ * A stick kept a new version: Bun-Bun hears which one (once by stick and commit), so "it's on your stick" is news
+ * from the stick, not a promise. False when Bun-Bun isn't there yet (the stick tells again on its next check).
  */
 async function tellBunBun(host: Host, stick: Stick, { target, from }: News) {
-  const bunbun = bunbunOf(host.conversations())
+  const conversations = host.conversations()
+  const bunbun = bunbunOf(conversations)
   const conversation = bunbun && (await host.harness().conversation(bunbun.id, BACKGROUND_CONTEXT))
   if (!conversation) return false
-  const builder = from && builders(host.conversations(), practice(host)).jobs[helperOf(host, from) ?? -1]
+  const helper = from ? helperOf(host, from) : undefined
+  const builder = helper === undefined ? undefined : builders(conversations, practice(host)).jobs[helper]
+  const title = builder && conversations.find((c) => c.id === helper)?.title
   const which = stick.name ?? (stick.id === 'mine' ? 'My stick' : `The ${petWord(join(stick.game!, 'sticks3'), stick.pet)} stick`)
-  const version = builder ? `${builder.name}’s version ${builder.emoji}` : 'the new version of the game'
+  const version = builder ? `${builder.name}’s try-out ${builder.emoji}${title ? `: ${title}` : ''}`
+    : from ? 'a builder’s try-out' : 'your game with everything you said yes to'
   await conversation.submit({
     type: 'input', // she reads it in Bun-Bun's chat too
     content: `📟 ${which} has ${version} ✓`,
     requestId: `stick-kept:${stick.id}:${target}`,
     whenBusy: 'followUp',
+    // Pi upstream: @earendil-works/pi-durable@1.7.0 — patched to let a `pi.user` input entry carry data.
+    entry: { kind: 'pi.user', data: { stick: stick.id } }, // not the child's own word (the recap clock)
   }, BACKGROUND_CONTEXT)
   console.log(`studio: told Bun-Bun ${stick.id} kept ${target.slice(0, 7)}`)
   return true
 }
 
-/** Whose version Play's practice game plays, and how far it got. */
-const practice = (host: Host) => ({ helper: helperOf(host, play.copy), phase: play.phase })
+function keepPlay() {
+  const { copy, pet, shelf } = play
+  mkdirSync(BUNNY, { recursive: true })
+  writeFileSync(`${PLAYFILE}.new`, JSON.stringify({ copy, pet, shelf }))
+  renameSync(`${PLAYFILE}.new`, PLAYFILE)
+}
+
+/**
+ * Whose version Practice plays, how far it got, and what's still on the shelf. The one place that lets a builder's
+ * version go once its worktree is gone (landed or dropped): off the shelf, and out of Practice for the family’s game.
+ */
+function practice(host: Host): Practice {
+  if (play.copy && !existsSync(play.copy)) start(host, realpathSync(host.projectRoot))
+  const ids = Object.keys(play.shelf).map(Number)
+  const shelf: number[] = []
+  for (const id of ids) {
+    if (existsSync(worktreeOf(host, id))) shelf.push(id)
+    else delete play.shelf[id]
+  }
+  if (shelf.length !== ids.length) keepPlay()
+  return { helper: helperOf(host, play.copy), phase: play.phase, shelf }
+}
 
 /** When process `pid` started, in clock ticks since boot; undefined once it is gone. */
 function startedAt(pid: number) {
@@ -319,6 +383,7 @@ function start(host: Host, copy: string, pet = familySettings().pet, again = fal
   const generation = ++play.generation
   const helper = helperOf(host, copy)
   Object.assign(play, { phase: 'building', log: '', copy, pet, commit: undefined })
+  keepPlay()
   play.queue = play.queue.then(() => run(host, copy, generation, helper, pet, again)).catch((error) => {
     if (play.generation === generation) Object.assign(play, { phase: 'broken', log: String(error), brokenAt: Date.now() })
   })
@@ -425,30 +490,28 @@ export const actions = {
     }
   },
   /**
-   * Rebuild the game and start it again. An agent passes `{ copy }`, its checkout, to put its change in the Play
-   * panel. The "Try my changes" button passes `{ helper }`, whether she is looking at a helper: then it plays that
-   * helper's version, or the family’s game once that version landed; looking at Bun-Bun, the copy played last while it is
-   * still there, else the family’s game. Never another helper's version than the one she looks at.
+   * Put `{ copy, pet? }` in Practice and keep it on the shelf if it's a builder's worktree. `{ helper }` picks that
+   * builder's version and pet from the shelf. With neither, play the family’s game with `{ pet }` or the home pet.
    */
-  async play(args: { copy?: string; helper?: boolean; pet?: string } | null, ctx: Ctx) {
+  async play(args: { copy?: string; helper?: number; pet?: string } | null, ctx: Ctx) {
     const { host } = ctx
-    const root = realpathSync(host.projectRoot)
-    const shown = ctx.conversationId ? join(host.home, 'worktrees', String(ctx.conversationId)) : ''
-    const last = play.copy && existsSync(play.copy) ? play.copy : root
-    const asked = args?.copy ?? (args?.helper ? (existsSync(shown) ? shown : root) : last)
-    const copy = checkout(host, asked)
-    const pet = args?.pet ?? familySettings().pet
+    const helper = args?.copy === undefined ? args?.helper : undefined
+    if (helper !== undefined && !practice(host).shelf.includes(helper))
+      throw new Error('That builder’s try-out isn’t on the shelf. Choose another game.')
+    const copy = checkout(host, args?.copy ?? (helper === undefined ? host.projectRoot : worktreeOf(host, helper)))
+    const pet = helper === undefined ? args?.pet ?? familySettings().pet : play.shelf[helper]
     if (typeof pet !== 'string' || !PET_ID.test(pet)) throw new Error('Choose a pet')
+    const offered = args?.copy !== undefined && helperOf(host, copy)
+    if (offered) play.shelf[offered] = pet
     start(host, copy, pet)
     return { phase: play.phase, copy, pet }
   },
   /** How the game is doing, whose version it is (a helper's conversation), and the build's output when it broke. */
   async status(_args: unknown, ctx: Ctx) {
-    // A helper's version that landed (its worktree is gone) gives way to the family’s game, which now has the change.
     const game = realpathSync(ctx.host.projectRoot)
-    if (play.copy && !existsSync(play.copy)) start(ctx.host, game, play.pet)
+    const { helper } = practice(ctx.host)
     // Broken a while with her looking: try again (it may have been a one-off); a real fault breaks again, quickly.
-    else if (play.phase === 'broken' && Date.now() - (play.brokenAt ?? 0) > 5 * 60_000) start(ctx.host, play.copy, play.pet, true)
+    if (play.phase === 'broken' && Date.now() - (play.brokenAt ?? 0) > 5 * 60_000) start(ctx.host, play.copy, play.pet, true)
     const { phase, copy, pet, commit, log, lastExit } = play
     const changed = phase === 'playing' && !!commit && copy === game && commit !== (await headOf(game).catch(() => undefined))
     const stickStatus = (stick: Stick) => ({
@@ -472,7 +535,7 @@ export const actions = {
       firmware: stick.firmware, ...stickStatus(stick),
     }))
     return { phase, generation: play.generation, log: phase === 'broken' ? log.slice(-1500) : '', lastExit, pet, animal: petWord(join(copy || game, 'sticks3'), pet),
-      helper: helperOf(ctx.host, copy), stick: stickStatus(sticks.get('mine')!), sticks: list }
+      helper, stick: stickStatus(sticks.get('mine')!), sticks: list }
   },
   /** Bun-Bun, each builder job's forest animal and step, and the jobs Friends lists (builders.ts). */
   async builders(_args: unknown, ctx: Ctx) {

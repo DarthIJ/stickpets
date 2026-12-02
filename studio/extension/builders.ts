@@ -3,7 +3,7 @@
  * the first time anyone asks (the Studio's status, or the `builder_name` tool), and keeps it in ~/bunny/builders.json:
  * the first animal no job in sight uses, once all are taken the one used least. Jobs from before the animals stay
  * Builder Fox. A job marked "hidden" there has none, so the Studio doesn't show it. This file is the one place that
- * knows Bun-Bun, its jobs, which of them Friends lists, and where each is with her wish.
+ * knows Bun-Bun, its jobs, which of them Friends lists, and each job's step for Friends and Practice.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -24,16 +24,19 @@ export const ANIMALS = [
 export type Builder = (typeof ANIMALS)[number]
 
 type Summary = { id: number; label?: string; title?: string; parentConversationId?: number; busy: boolean; inputAt?: number; answerAt?: number }
-/** What Play's practice game plays: a builder's version (its conversation) or hers, and how far it got. */
-export type Practice = { helper?: number; phase: 'off' | 'building' | 'playing' | 'broken' }
+/** What Practice plays and how far it got, and the builder versions she can pick from its shelf. */
+export type Practice = { helper?: number; phase: 'off' | 'building' | 'playing' | 'broken'; shelf: number[] }
 /**
- * Where a builder is with her wish, in steps she can follow: `working` on it (since its latest input), `trying` (its
- * version is being put in Practice), `ready` (its version plays in Practice, waiting for her). None otherwise.
+ * Where a builder is with her wish: `working` on it (since its latest input), `trying` (its version is going into
+ * Practice), `ready` (its version plays in Practice), or `waiting` (its version is on the shelf for her). None otherwise.
  */
-export type Step = 'working' | 'trying' | 'ready'
+export type Step = 'working' | 'trying' | 'ready' | 'waiting'
 export type Job = Pick<Builder, 'name' | 'emoji'> & { step?: Step; since?: number }
-/** Bun-Bun, its jobs by conversation, and the jobs Friends lists (working first, then the latest). */
-export type Builders = { bunbun?: number; jobs: Record<number, Job>; friends: number[] }
+/**
+ * Bun-Bun, its jobs by conversation, the jobs Friends lists (working, then waiting for her, then the latest), and
+ * those whose version is on Practice's shelf for her to pick (by id).
+ */
+export type Builders = { bunbun?: number; jobs: Record<number, Job>; friends: number[]; shelf: number[] }
 
 const FILE = join(homedir(), 'bunny', 'builders.json')
 const DAY = 24 * 60 * 60_000
@@ -51,6 +54,7 @@ function stepOf(job: Summary, practice: Practice): Pick<Job, 'step' | 'since'> {
   if (ours && practice.phase === 'building') return { step: 'trying' }
   if (job.busy) return { step: 'working', since: job.inputAt }
   if (ours && practice.phase === 'playing') return { step: 'ready' }
+  if (practice.shelf.includes(job.id)) return { step: 'waiting' }
   return {}
 }
 
@@ -86,13 +90,18 @@ export function builders(conversations: Summary[], practice: Practice, now = Dat
     return { name, emoji }
   }
   const shown = jobs.filter((job) => kept[job.id] !== 'hidden')
+  const shelved = (job: Summary) => practice.shelf.includes(job.id)
+  // Working first, then versions waiting for her (all, however old: she answers them in that builder's chat), then the
+  // latest of the rest, up to 8 in all.
   const friends = shown
-    .filter((job) => inSight(job, now))
-    .toSorted((a, b) => Number(b.busy) - Number(a.busy) || (b.inputAt ?? 0) - (a.inputAt ?? 0))
-    .slice(0, 8)
+    .filter((job) => inSight(job, now) || shelved(job))
+    .toSorted((a, b) => Number(b.busy) - Number(a.busy) || Number(shelved(b)) - Number(shelved(a)) ||
+      (b.inputAt ?? 0) - (a.inputAt ?? 0))
+    .filter((job, index) => job.busy || shelved(job) || index < 8)
   return {
     bunbun: bunbun?.id,
     jobs: Object.fromEntries(shown.map((job) => [job.id, { ...animal(kept[job.id]), ...stepOf(job, practice) }])),
     friends: friends.map((job) => job.id),
+    shelf: shown.filter(shelved).map((job) => job.id),
   }
 }

@@ -65,7 +65,8 @@ settings with secret values redacted, without running Docker or SSH.
   credentials out of its builds because each stick keeps its own. A stick finds the Studio with mDNS or a saved
   address and registers by MAC and pet. See [STICK-LINK.md](STICK-LINK.md) for pairing, mDNS and update checks.
   Play shows the sticks' last screens. **Send to my stick** sends a tested builder version only when pets match;
-  the stick follows the family's game again at the next landing.
+  the stick keeps it until that builder's work lands or is dropped, then follows the family's game again. It is the
+  way to try games that use tilt, the microphone or the joystick, which Practice can't feel.
 
 ## Update, backup and development
 

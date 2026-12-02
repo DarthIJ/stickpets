@@ -9,9 +9,9 @@
  * installs. A turned-down image is never offered again.
  *
  * She can also send the version Play shows by hand (Send to my stick): the family’s game, or the builder's version she is
- * trying, as a snapshot commit of its checkout. That version stays the stick's target until the game’s main moves or
- * she sends something else; then the stick follows the family’s game again. It goes the same way as any other: built and
- * checked here, offered only to a stick that kept what it runs, never again once turned down.
+ * trying, as a snapshot commit of its checkout. That version stays the stick's target until the builder's checkout is
+ * gone or she sends something else. When the checkout goes away, the stick follows the family’s game again. Any version
+ * is built and checked here, offered only to a stick that kept what it runs, never again once turned down.
  */
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
@@ -51,8 +51,7 @@ type Journal = {
   failed: Record<string, 'rolled back' | 'not taken'> // commits never offered again
   attempt?: { target: string; sha: string; at: number; tries: number; from?: string } // the last image the stick said
   // got for: when, how many times, and the builder's checkout when it is a version she sent from there
-  chosen?: { target: string; over: string; from?: string } // a version she sent by hand (from that checkout), while
-  // the game’s main is still `over`
+  chosen?: { target: string; from: string } // a builder's version she sent by hand, while its checkout still exists
   hello?: { at: number; text: string; pet?: string } // the stick's last hello, until it is paired again
   rejected: string[] // every image (digest) the stick's bootloader turned down, whatever was offered then: never again
   news?: News[] // versions it kept that Bun-Bun hasn't been told of yet
@@ -236,10 +235,10 @@ export function pair(stick: Stick) {
 
 export const headOf = async (game: string) => (await run('git', ['-C', game, 'rev-parse', '--short=7', 'HEAD'])).stdout.trim()
 
-/** What the stick follows now: the version she sent by hand while the game’s main hasn't moved, else the family’s game. */
+/** What the stick follows now: the builder's version she sent while its checkout exists, else the family’s game. */
 function follow(stick: Stick, main: string) {
-  if (stick.chosen && stick.chosen.over !== main) {
-    log(stick, `the family’s game moved to ${main}: the stick follows it again, not ${stick.chosen.target}`)
+  if (stick.chosen && !existsSync(stick.chosen.from)) {
+    log(stick, `the checkout for ${stick.chosen.target} is gone: the stick follows the family’s game at ${main} again`)
     stick.chosen = undefined
     keep(stick)
   }
@@ -319,16 +318,15 @@ export async function send(stick: Stick, game: string, copy: string, pet: string
   stick.reserved = true
   const generation = stick.generation
   try {
-    const main = await headOf(game)
     // The family’s game, as it was when Play built it: by now a newer one may have landed, which the stick gets anyway.
-    if (copy === game && commit !== main)
+    if (copy === game && commit !== await headOf(game))
       return { sent: false, reason: 'changed' }
     // One ref per stick: another send or the next preview can't move this stick's snapshot out from under it.
     const ref = stick.id === 'mine' ? 'refs/studio/sent' : `refs/studio/sticks/${stick.id}/sent`
     if (copy !== game) await run('git', ['-C', game, 'update-ref', ref, commit])
     if (generation !== stick.generation || stick.state === 'wrong-pet')
       return { sent: false, reason: 'stickChanged' }
-    stick.chosen = copy === game ? undefined : { target: commit, over: main, from: copy }
+    stick.chosen = copy === game ? undefined : { target: commit, from: copy }
     keep(stick)
     log(stick, `she sent ${commit}${copy === game ? ' (the family’s game)' : ` from ${copy}`}`)
     stick.state = 'building' // busy until the check says how it goes
